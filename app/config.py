@@ -19,6 +19,13 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.tenant import normalize_dept_id
+
+# 开发环境默认值；生产环境启动时会被显式拒绝（见 _validate_production_security）
+_DEFAULT_JWT_SECRET = "dev-only-insecure-secret-change-me"
+_DEFAULT_ADMIN_PASSWORD = "admin123"
+_DEFAULT_HR_PASSWORD = "hr123456"
+
 
 class Settings(BaseSettings):
     """应用全局配置。
@@ -191,13 +198,237 @@ class Settings(BaseSettings):
     )
 
     # ------------------------------------------------------------------
-    # 七、校验逻辑
+    # 七、上下文治理配置
     # ------------------------------------------------------------------
-    @field_validator("qdrant_url", "llm_base_url", "embedding_base_url")
+    context_max_input_tokens: int = Field(
+        default=10000,
+        ge=512,
+        description=(
+            "单轮请求允许占用的输入 Token 上限。"
+            "预算按“系统提示 + 当前问题 + 输出预留 + 安全余量 + 检索资料”分配，"
+            "超出部分按整块裁剪回收，绝不从父块中间截断"
+        ),
+    )
+    context_safety_margin_tokens: int = Field(
+        default=64,
+        ge=0,
+        description="预算计算时预留的安全余量，吸收分词差异与消息模板的额外开销",
+    )
+    context_history_max_turns: int = Field(
+        default=3,
+        ge=1,
+        le=20,
+        description=(
+            "查询补全时最多参考的最近对话轮数（一问一答算一轮）。"
+            "历史只用于把追问补全成可独立检索的查询，不直接拼进生成上下文"
+        ),
+    )
+    context_history_max_chars: int = Field(
+        default=2500,
+        ge=100,
+        description="查询补全时历史文本的字符上限，超出后从最早的消息开始截掉",
+    )
+
+    # ------------------------------------------------------------------
+    # 八、Rerank 精排配置
+    # ------------------------------------------------------------------
+    rerank_api_key: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Rerank 服务 API Key；留空表示禁用精排，"
+            "混合检索直接使用 RRF 融合后的顺序"
+        ),
+    )
+    rerank_base_url: str = Field(
+        default="https://api.siliconflow.cn/v1",
+        description=(
+            "Rerank 服务根地址，实际请求 {base_url}/rerank。"
+            "示例：SiliconFlow https://api.siliconflow.cn/v1；"
+            "Jina https://api.jina.ai/v1；Cohere https://api.cohere.com/v2"
+        ),
+    )
+    rerank_model: str = Field(
+        default="BAAI/bge-reranker-v2-m3",
+        description="重排模型名称，需与服务商提供的模型标识完全一致",
+    )
+    rerank_timeout: float = Field(
+        default=20.0,
+        ge=1.0,
+        le=120.0,
+        description="Rerank 请求超时时间（秒）；失败或超时自动回退到 RRF 排序",
+    )
+
+    # ------------------------------------------------------------------
+    # 九、Dify 适配配置
+    # ------------------------------------------------------------------
+    dify_api_key: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Dify 外部知识库接口（/api/dify/retrieval）的访问密钥；"
+            "配置后 Dify 必须发送 Authorization: Bearer <key>。"
+            "留空表示不校验，仅限本地联调"
+        ),
+    )
+
+    # ------------------------------------------------------------------
+    # 十、OCR 配置（扫描件识别；P0 页级诊断始终执行，OCR 按模式开关）
+    # ------------------------------------------------------------------
+    ocr_mode: Literal["off", "auto", "force"] = Field(
+        default="auto",
+        description=(
+            "扫描件 OCR 模式：off=关闭（仅诊断不识别），"
+            "auto=仅对无文本层的扫描页识别，force=对所有含图片的页面重新识别"
+        ),
+    )
+    ocr_engine: str = Field(
+        default="rapidocr",
+        description="OCR 引擎标识；当前仅支持 rapidocr（rapidocr-onnxruntime）",
+    )
+    ocr_languages: str = Field(
+        default="ch,en",
+        description="OCR 识别语言，逗号分隔；rapidocr 默认模型为中文 + 英文",
+    )
+    ocr_dpi: int = Field(
+        default=200,
+        ge=72,
+        le=600,
+        description="扫描页渲染为图片时的 DPI，越高越清晰但越慢、越占内存",
+    )
+    ocr_min_text_chars: int = Field(
+        default=20,
+        ge=1,
+        description="页面字符数少于该值且含图片时判定为扫描页，进入 OCR",
+    )
+    ocr_image_area_ratio: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "页面图片覆盖面积比例达到该值时，即使有少量文本（如页眉/页脚），"
+            "也判定为图片主导页并进入 OCR"
+        ),
+    )
+    ocr_image_max_text_chars: int = Field(
+        default=200,
+        ge=1,
+        description=(
+            "图片主导页允许的最大文本字符数；页面文本超过该值时视为正常文本页，"
+            "避免对图文混排的数字文档重复 OCR"
+        ),
+    )
+    ocr_image_region_min_area_ratio: float = Field(
+        default=0.1,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "文本页中单张图片的覆盖面积达到页面面积的该比例时，"
+            "只对该图片区域做 OCR，并把结果追加到页面文本；"
+            "用于识别数字文档中嵌入的截图、表格图片和图表文字"
+        ),
+    )
+    ocr_min_confidence: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description="OCR 单行文本的最低置信度，低于该值的识别结果被丢弃",
+    )
+    ocr_max_pages: int = Field(
+        default=50,
+        ge=1,
+        description="单次上传允许 OCR 的扫描页数上限，超过则拒绝并提示拆分",
+    )
+    ocr_timeout_seconds: float = Field(
+        default=300.0,
+        ge=10.0,
+        description="单文档 OCR 总时长上限（秒，尽力而为的软性限制）",
+    )
+
+    # ------------------------------------------------------------------
+    # 十一、JWT 登录鉴权与账号库
+    # 说明：账号保存在 SQLite 用户库中；内置管理员/员工账号由环境变量配置，
+    # 开发环境首次建库时额外写入测试员工，管理员可通过接口增删员工。
+    # 生产环境建议进一步接入 Argon2id/bcrypt、刷新令牌与注销黑名单。
+    # ------------------------------------------------------------------
+    jwt_secret_key: SecretStr = Field(
+        default=SecretStr(_DEFAULT_JWT_SECRET),
+        description=(
+            "JWT 签名密钥，必须使用足够长的随机字符串；"
+            "生产环境（APP_ENV=prod）禁止使用默认值"
+        ),
+    )
+    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = Field(
+        default="HS256",
+        description="JWT 签名算法；对称密钥场景使用 HS256 即可",
+    )
+    jwt_expire_minutes: int = Field(
+        default=120,
+        ge=1,
+        le=1440,
+        description="Token 有效期（分钟），默认 2 小时",
+    )
+    auth_admin_username: str = Field(
+        default="admin_user",
+        description="内置管理员测试账号的用户名",
+    )
+    auth_admin_password: SecretStr = Field(
+        default=SecretStr(_DEFAULT_ADMIN_PASSWORD),
+        description="内置管理员测试账号的密码；生产环境必须修改",
+    )
+    auth_hr_username: str = Field(
+        default="hr_user",
+        description="内置员工测试账号的用户名",
+    )
+    auth_hr_password: SecretStr = Field(
+        default=SecretStr(_DEFAULT_HR_PASSWORD),
+        description="内置员工测试账号的密码；生产环境必须修改",
+    )
+    auth_hr_dept_id: str = Field(
+        default="hr_dept",
+        description="内置员工测试账号所属部门，登录后写入 JWT",
+    )
+    auth_db_path: str = Field(
+        default="data/users.sqlite",
+        description=(
+            "用户账号库（SQLite）路径；相对路径按项目根目录解析。"
+            "首次启动会自动建表并写入内置账号，"
+            "管理员可通过 /api/auth/users 接口增删员工账号"
+        ),
+    )
+
+    # ------------------------------------------------------------------
+    # 十二、校验逻辑
+    # ------------------------------------------------------------------
+    @field_validator(
+        "qdrant_url", "llm_base_url", "embedding_base_url", "rerank_base_url"
+    )
     @classmethod
     def _normalize_url(cls, value: str) -> str:
         """去掉 URL 末尾多余的斜杠，避免拼接路径时出现双斜杠。"""
         return value.strip().rstrip("/")
+
+    @field_validator("auth_hr_dept_id")
+    @classmethod
+    def _normalize_dept_id(cls, value: str) -> str:
+        """部门 ID 统一小写，避免与知识库中的小写 dept_id 不一致。"""
+        return normalize_dept_id(value, field="AUTH_HR_DEPT_ID")
+
+    @field_validator("auth_admin_username", "auth_hr_username")
+    @classmethod
+    def _normalize_username(cls, value: str) -> str:
+        """内置账号用户名统一去空白并转小写。"""
+        normalized = value.strip().lower()
+        if not normalized:
+            raise ValueError("内置账号用户名不能为空")
+        return normalized
+
+    @field_validator("auth_db_path")
+    @classmethod
+    def _normalize_auth_db_path(cls, value: str) -> str:
+        """用户库路径不能为空。"""
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("AUTH_DB_PATH 不能为空")
+        return normalized
 
     @field_validator("log_level")
     @classmethod
@@ -220,10 +451,52 @@ class Settings(BaseSettings):
             raise ValueError(
                 "FINAL_TOP_K 不能大于 VECTOR_TOP_K 与 BM25_TOP_K 之和"
             )
+        # 输出预留直接取 LLM_MAX_TOKENS，输入预算必须比它大，否则没有空间放资料
+        if self.context_max_input_tokens <= self.llm_max_tokens:
+            raise ValueError(
+                "CONTEXT_MAX_INPUT_TOKENS 必须大于 LLM_MAX_TOKENS，"
+                "否则扣除输出预留后没有空间容纳提示词和检索资料"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_security(self) -> "Settings":
+        """校验鉴权配置；生产环境禁止使用开发默认密钥与测试密码。"""
+        secret = self.jwt_secret_key.get_secret_value().strip()
+        if not secret:
+            raise ValueError("JWT_SECRET_KEY 不能为空")
+
+        admin_username = self.auth_admin_username.strip()
+        hr_username = self.auth_hr_username.strip()
+        if not admin_username or not hr_username:
+            raise ValueError("内置测试账号的用户名不能为空")
+        if admin_username == hr_username:
+            raise ValueError("内置管理员与员工账号的用户名不能相同")
+        if not self.auth_admin_password.get_secret_value():
+            raise ValueError("AUTH_ADMIN_PASSWORD 不能为空")
+        if not self.auth_hr_password.get_secret_value():
+            raise ValueError("AUTH_HR_PASSWORD 不能为空")
+        if not self.auth_hr_dept_id.strip():
+            raise ValueError("AUTH_HR_DEPT_ID 不能为空")
+
+        if self.app_env == "prod":
+            if secret == _DEFAULT_JWT_SECRET:
+                raise ValueError(
+                    "生产环境必须设置 JWT_SECRET_KEY，禁止使用开发默认值"
+                )
+            if len(secret) < 32:
+                raise ValueError("生产环境的 JWT_SECRET_KEY 至少需要 32 个字符")
+            if (
+                self.auth_admin_password.get_secret_value()
+                == _DEFAULT_ADMIN_PASSWORD
+                or self.auth_hr_password.get_secret_value()
+                == _DEFAULT_HR_PASSWORD
+            ):
+                raise ValueError("生产环境必须修改内置测试账号密码")
         return self
 
     # ------------------------------------------------------------------
-    # 八、便捷属性：供业务代码做启动前检查
+    # 十二、便捷属性：供业务代码做启动前检查
     # ------------------------------------------------------------------
     @property
     def llm_configured(self) -> bool:

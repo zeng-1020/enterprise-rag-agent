@@ -2,7 +2,7 @@
 
 多租户隔离策略：
 - 所有部门共用同一个 Collection；
-- 每个数据点的 payload 中写入 ``dept_id``；
+- 每个数据点的 payload 中写入 ``dept_id``（统一小写，避免大小写被当成不同租户）；
 - 检索时必须通过 Qdrant Filter 强制匹配 ``dept_id``，从查询层面阻止跨部门数据泄露；
 - 为 ``dept_id`` 建立 keyword 载荷索引，保证过滤查询的性能。
 
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -40,7 +41,9 @@ from qdrant_client.models import (
 )
 
 from app.config import settings
+from app.core.bm25 import BM25Index
 from app.core.embedding import CloudEmbeddingService, get_embedding_service
+from app.core.tenant import normalize_dept_id
 from app.models.rag import DocumentUpsertResult
 
 logger = logging.getLogger(__name__)
@@ -57,6 +60,23 @@ MAX_TOP_K = 100
 # 部门聚合（facet）单次最多返回的取值数量
 MAX_DEPARTMENT_FACETS = 1000
 
+# 文档管理：单次最多返回的文档数量
+MAX_DOCUMENT_LIST_ITEMS = 1000
+
+# 文档管理：一次请求最多扫描的向量点数量。
+# 文档列表需要聚合分块数，无法只靠 facet 得到，这里设置上限避免超大集合拖垮接口。
+MAX_DOCUMENT_SCAN_POINTS = 100_000
+
+# 文档迁移：单份文档最多允许迁移的分块数量。
+# 迁移需要把向量读回客户端重写点 ID，超大文档应改用异步任务处理。
+MAX_MOVE_POINTS = 10_000
+
+# 文档管理：遍历 Qdrant 时的分页大小
+DOCUMENT_SCAN_PAGE_SIZE = 256
+
+# BM25 索引：单个部门最多加载的分块数，防止超大部门拖垮内存与构建时间
+MAX_BM25_DOCUMENTS = 20_000
+
 # payload 中用于多租户过滤的字段名
 DEPT_ID_FIELD = "dept_id"
 
@@ -64,6 +84,18 @@ DEPT_ID_FIELD = "dept_id"
 DOC_ID_FIELD = "doc_id"        # 文档稳定标识，同一文档的多个版本共用
 DOC_HASH_FIELD = "doc_hash"    # 文档内容哈希，用于判断内容是否变化
 IS_ACTIVE_FIELD = "is_active"  # 是否为当前有效版本；旧版本软删除时置为 False
+
+# payload 中用于展示的字段名
+FILENAME_FIELD = "filename"    # 原始文件名；历史数据可能没有该字段
+INDEXED_AT_FIELD = "indexed_at"  # 最近一次入库时间（UTC ISO 8601）
+
+
+class DocumentNotFoundError(LookupError):
+    """按 ``dept_id + doc_id`` 找不到有效文档。"""
+
+
+class DocumentConflictError(ValueError):
+    """目标部门已存在同一 ``doc_id`` 的有效文档，不能直接迁移。"""
 
 
 class QdrantRetriever:
@@ -120,6 +152,13 @@ class QdrantRetriever:
                 timeout=settings.qdrant_timeout,
                 prefer_grpc=settings.qdrant_prefer_grpc,
             )
+
+        # BM25 索引按部门懒加载并常驻内存；文档写入/删除/迁移时整体失效，
+        # 保证关键词检索与向量检索看到同一份有效数据。
+        # 注意：索引是进程内缓存，多 worker 部署时需改用外部搜索引擎。
+        self._bm25_lock = threading.Lock()
+        self._bm25_cache: dict[str, tuple[int, BM25Index]] = {}
+        self._bm25_version = 0
 
         # 初始化阶段完成集合创建、维度校验和过滤字段索引
         try:
@@ -206,6 +245,7 @@ class QdrantRetriever:
         *,
         doc_id: str | None = None,
         doc_hash: str | None = None,
+        filename: str | None = None,
     ) -> DocumentUpsertResult:
         """将子块写入 Qdrant，并完成文档版本控制（软删除旧版本）。
 
@@ -219,6 +259,8 @@ class QdrantRetriever:
             doc_hash: 文档内容哈希。建议在解析/切块前对原始文件字节计算，
                 这样调整切块参数不会误判为“内容已修改”；
                 未传入时基于子块文本自动计算。
+            filename: 上传时的原始文件名，写入 payload 供文档管理页展示；
+                历史数据没有该字段时，展示层会回退到 ``doc_id``。
 
         Returns:
             版本控制结果，状态为 ``created`` / ``updated`` / ``unchanged``。
@@ -245,7 +287,7 @@ class QdrantRetriever:
 
         # 1. 先完成全部字段校验和 payload 组装，避免向量化后才发现参数错误
         texts, payloads, point_ids = self._prepare_points(
-            docs, normalized_doc_id, normalized_hash
+            docs, normalized_doc_id, normalized_hash, filename
         )
 
         dept_ids = {payload[DEPT_ID_FIELD] for payload in payloads}
@@ -330,6 +372,9 @@ class QdrantRetriever:
                 wait=True,
             )
 
+        # 数据已变化，下一次 BM25 检索时按需重建索引
+        self._invalidate_bm25_cache()
+
         logger.info(
             "文档写入完成：collection=%s, dept_id=%s, doc_id=%s, "
             "状态=%s, 新版本点数=%d, 停用旧版本点数=%d",
@@ -354,6 +399,7 @@ class QdrantRetriever:
         docs: list[dict],
         doc_id: str,
         doc_hash: str,
+        filename: str | None = None,
     ) -> tuple[list[str], list[dict], list[str]]:
         """校验子块字段，生成文本、payload 与确定性点 ID。"""
         texts: list[str] = []
@@ -402,7 +448,9 @@ class QdrantRetriever:
             payload[DOC_ID_FIELD] = doc_id
             payload[DOC_HASH_FIELD] = doc_hash
             payload[IS_ACTIVE_FIELD] = True
-            payload["indexed_at"] = datetime.now(timezone.utc).isoformat()
+            payload[INDEXED_AT_FIELD] = datetime.now(timezone.utc).isoformat()
+            if filename:
+                payload[FILENAME_FIELD] = filename
 
             payloads.append(payload)
             texts.append(text)
@@ -518,6 +566,126 @@ class QdrantRetriever:
         return results
 
     # ------------------------------------------------------------------
+    # BM25 关键词检索
+    # ------------------------------------------------------------------
+    def bm25_search(
+        self,
+        query: str,
+        dept_id: str,
+        top_k: int = 10,
+    ) -> list[dict]:
+        """按 BM25 分数检索当前部门的有效分块。
+
+        与 :meth:`search` 共享同一套租户过滤与版本语义：
+        只使用 ``is_active=True`` 的分块，绝不跨部门召回。
+
+        Args:
+            query: 用户查询文本。
+            dept_id: 部门 ID，作为强制过滤条件。
+            top_k: 返回条数，默认 10，最大 100。
+
+        Returns:
+            匹配的分块 payload 列表，额外附带 ``score``（BM25 分数），
+            按分数降序排列；无命中时返回空列表。
+
+        Raises:
+            ValueError: query / dept_id 为空，或 top_k 非法。
+        """
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query 不能为空")
+        if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
+            raise ValueError("top_k 必须是正整数")
+
+        normalized_dept_id = self._validate_dept_id(dept_id)
+        effective_top_k = min(top_k, MAX_TOP_K)
+
+        index = self._get_bm25_index(normalized_dept_id)
+        results = index.search(query.strip(), top_k=effective_top_k)
+
+        logger.info(
+            "BM25 检索完成：dept_id=%s, top_k=%d, 索引分块=%d, 命中=%d",
+            normalized_dept_id,
+            effective_top_k,
+            index.size,
+            len(results),
+        )
+        return results
+
+    def _get_bm25_index(self, dept_id: str) -> BM25Index:
+        """获取该部门的 BM25 索引，必要时从 Qdrant 重建。"""
+        with self._bm25_lock:
+            cached = self._bm25_cache.get(dept_id)
+            if cached is not None and cached[0] == self._bm25_version:
+                return cached[1]
+
+            chunks = self._load_active_chunks(dept_id)
+            index = BM25Index(chunks)
+            self._bm25_cache[dept_id] = (self._bm25_version, index)
+            return index
+
+    def _load_active_chunks(self, dept_id: str) -> list[dict]:
+        """读取该部门当前有效版本的全部分块 payload，用于构建 BM25 索引。"""
+        tenant_filter = Filter(
+            must=[
+                FieldCondition(
+                    key=DEPT_ID_FIELD,
+                    match=MatchValue(value=dept_id),
+                ),
+                FieldCondition(
+                    key=IS_ACTIVE_FIELD,
+                    match=MatchValue(value=True),
+                ),
+            ]
+        )
+
+        chunks: list[dict] = []
+        offset = None
+
+        while True:
+            points, offset = self._client.scroll(
+                collection_name=self._collection_name,
+                scroll_filter=tenant_filter,
+                limit=DOCUMENT_SCAN_PAGE_SIZE,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+
+            for point in points:
+                payload = dict(point.payload or {})
+                # 防御性二次校验：过滤条件之外再确认部门与版本
+                if payload.get(DEPT_ID_FIELD) != dept_id:
+                    continue
+                if payload.get(IS_ACTIVE_FIELD) is not True:
+                    continue
+                text = payload.get("text")
+                if isinstance(text, str) and text.strip():
+                    chunks.append(payload)
+
+            if offset is None or len(chunks) >= MAX_BM25_DOCUMENTS:
+                break
+
+        if len(chunks) > MAX_BM25_DOCUMENTS:
+            logger.warning(
+                "BM25 索引达到单部门上限，仅取前 %d/%d 个分块：dept_id=%s",
+                MAX_BM25_DOCUMENTS,
+                len(chunks),
+                dept_id,
+            )
+            chunks = chunks[:MAX_BM25_DOCUMENTS]
+
+        logger.info(
+            "BM25 语料加载完成：dept_id=%s, 分块=%d", dept_id, len(chunks)
+        )
+        return chunks
+
+    def _invalidate_bm25_cache(self) -> None:
+        """文档发生写操作后使所有 BM25 索引失效。"""
+        with self._bm25_lock:
+            self._bm25_version += 1
+            self._bm25_cache.clear()
+
+    # ------------------------------------------------------------------
     # 部门聚合
     # ------------------------------------------------------------------
     def list_departments(self, *, limit: int = MAX_DEPARTMENT_FACETS) -> list[dict]:
@@ -527,7 +695,7 @@ class QdrantRetriever:
             limit: 最多返回的部门数量，默认 1000。
 
         Returns:
-            ``[{"dept_id": "HR_dept", "count": 7}, ...]``，按 dept_id 升序排列。
+            ``[{"dept_id": "hr_dept", "count": 7}, ...]``，按 dept_id 升序排列。
             ``count`` 是该部门下 ``is_active=True`` 的向量点（子块）数量，
             不是文档数量。
 
@@ -566,6 +734,421 @@ class QdrantRetriever:
             len(departments),
         )
         return departments
+
+    # ------------------------------------------------------------------
+    # 文档管理
+    # ------------------------------------------------------------------
+    def list_documents(
+        self,
+        *,
+        dept_id: str | None = None,
+        limit: int = MAX_DOCUMENT_LIST_ITEMS,
+    ) -> list[dict]:
+        """列出当前有效版本（``is_active=True``）的文档。
+
+        由于同一 ``doc_id`` 可能存在于多个部门，文档的唯一键是
+        ``(dept_id, doc_id)``。实现方式是按页扫描 payload 后在内存聚合，
+        返回的 ``chunk_count`` 是该文档当前有效分块数量。
+
+        Args:
+            dept_id: 只看指定部门；为空时返回所有部门。
+            limit: 最多返回的文档数量，默认 1000。
+
+        Returns:
+            ``[{"dept_id": ..., "doc_id": ..., "filename": ...,
+            "doc_hash": ..., "chunk_count": ..., "indexed_at": ...}, ...]``，
+            按部门、文档 ID 升序排列。
+
+        Raises:
+            ValueError: 参数非法，或扫描的点数超过安全上限。
+            Exception: Qdrant 请求失败时原样抛出，由 API 层转换。
+
+        说明：
+            该接口需要遍历所有有效分块，文档量很大时性能会下降；
+            数据规模较大时应改为维护独立的文档元数据表或使用分页查询。
+        """
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+            raise ValueError("limit 必须是正整数")
+
+        must: list[FieldCondition] = [
+            FieldCondition(
+                key=IS_ACTIVE_FIELD,
+                match=MatchValue(value=True),
+            )
+        ]
+        if dept_id is not None:
+            must.append(
+                FieldCondition(
+                    key=DEPT_ID_FIELD,
+                    match=MatchValue(value=self._validate_dept_id(dept_id)),
+                )
+            )
+
+        groups: dict[tuple[str, str], dict] = {}
+        scanned = 0
+        offset = None
+
+        while True:
+            points, offset = self._client.scroll(
+                collection_name=self._collection_name,
+                scroll_filter=Filter(must=must),
+                limit=DOCUMENT_SCAN_PAGE_SIZE,
+                offset=offset,
+                with_payload=[
+                    DEPT_ID_FIELD,
+                    DOC_ID_FIELD,
+                    DOC_HASH_FIELD,
+                    FILENAME_FIELD,
+                    INDEXED_AT_FIELD,
+                ],
+                with_vectors=False,
+            )
+
+            scanned += len(points)
+            if scanned > MAX_DOCUMENT_SCAN_POINTS:
+                raise ValueError(
+                    f"有效分块超过 {MAX_DOCUMENT_SCAN_POINTS} 条，"
+                    "无法一次性列出；请按部门筛选或改用文档元数据表"
+                )
+
+            for point in points:
+                payload = point.payload or {}
+                point_dept = payload.get(DEPT_ID_FIELD)
+                point_doc = payload.get(DOC_ID_FIELD)
+                if not isinstance(point_dept, str) or not point_dept:
+                    continue
+                if not isinstance(point_doc, str) or not point_doc:
+                    continue
+
+                key = (point_dept, point_doc)
+                group = groups.get(key)
+                if group is None:
+                    group = {
+                        "dept_id": point_dept,
+                        "doc_id": point_doc,
+                        "filename": payload.get(FILENAME_FIELD) or point_doc,
+                        "doc_hash": payload.get(DOC_HASH_FIELD) or "",
+                        "chunk_count": 0,
+                        "indexed_at": None,
+                    }
+                    groups[key] = group
+
+                group["chunk_count"] += 1
+                indexed_at = payload.get(INDEXED_AT_FIELD)
+                if isinstance(indexed_at, str) and (
+                    group["indexed_at"] is None or indexed_at > group["indexed_at"]
+                ):
+                    group["indexed_at"] = indexed_at
+
+            if offset is None:
+                break
+
+        documents = sorted(
+            groups.values(),
+            key=lambda item: (
+                item["dept_id"].lower(),
+                item["doc_id"].lower(),
+            ),
+        )
+
+        logger.info(
+            "文档列表聚合完成：collection=%s, 扫描点数=%d, 文档数=%d",
+            self._collection_name,
+            scanned,
+            len(documents),
+        )
+        return documents[:limit]
+
+    def move_document_department(
+        self,
+        *,
+        doc_id: str,
+        dept_id: str,
+        new_dept_id: str,
+    ) -> int:
+        """把文档当前有效版本迁移到另一个部门。
+
+        迁移会复用原有向量，不重新调用 Embedding，但会按新部门重写点 ID：
+        点 ID 的哈希包含 ``dept_id``，如果只改 payload 而不改点 ID，将来向原部门
+        重新上传同样内容时会生成相同的旧点 ID，upsert 会把已迁移的点覆盖回原部门。
+
+        安全约束：
+        - 必须同时提供当前部门 ``dept_id``，避免只凭 ``doc_id`` 误改其他租户的数据
+          （``doc_id`` 默认取文件名，不同部门很可能重名）；
+        - 目标部门已存在同一 ``doc_id`` 的有效文档时拒绝迁移，避免产生两份有效版本；
+        - 只迁移 ``is_active=True`` 的当前版本，历史版本留在原部门用于审计。
+
+        Args:
+            doc_id: 文档稳定标识。
+            dept_id: 文档当前所属部门。
+            new_dept_id: 目标部门。
+
+        Returns:
+            实际迁移的分块（向量点）数量。
+
+        Raises:
+            DocumentNotFoundError: 当前部门下没有该文档的有效版本。
+            DocumentConflictError: 目标部门已存在同一 ``doc_id`` 的有效文档。
+            ValueError: 参数非法或源/目标部门相同。
+            Exception: Qdrant 请求失败时原样抛出，由 API 层转换。
+        """
+        normalized_doc_id = self._validate_doc_id(doc_id)
+        source_dept = self._validate_dept_id(dept_id)
+        target_dept = self._validate_dept_id(new_dept_id)
+
+        if source_dept == target_dept:
+            raise ValueError("目标部门与当前部门相同")
+
+        source_filter = self._active_document_filter(
+            source_dept,
+            normalized_doc_id,
+        )
+        source_count = int(
+            self._client.count(
+                collection_name=self._collection_name,
+                count_filter=source_filter,
+                exact=True,
+            ).count
+        )
+        if source_count == 0:
+            raise DocumentNotFoundError(
+                f"部门 {source_dept} 下不存在有效文档 {normalized_doc_id}"
+            )
+
+        target_filter = self._active_document_filter(
+            target_dept,
+            normalized_doc_id,
+        )
+        target_count = int(
+            self._client.count(
+                collection_name=self._collection_name,
+                count_filter=target_filter,
+                exact=True,
+            ).count
+        )
+        if target_count > 0:
+            raise DocumentConflictError(
+                f"目标部门 {target_dept} 已存在文档 {normalized_doc_id}，"
+                "请先处理该文档或使用不同的 doc_id"
+            )
+
+        # 1. 读取源部门当前有效版本的全部分块（含向量）。
+        #    必须先收集完再写入，避免新点混入后续分页导致重复处理。
+        source_points: list = []
+        offset = None
+        while True:
+            page, offset = self._client.scroll(
+                collection_name=self._collection_name,
+                scroll_filter=source_filter,
+                limit=DOCUMENT_SCAN_PAGE_SIZE,
+                offset=offset,
+                with_payload=True,
+                with_vectors=True,
+            )
+            source_points.extend(page)
+            if len(source_points) > MAX_MOVE_POINTS:
+                raise ValueError(
+                    f"文档分块超过 {MAX_MOVE_POINTS} 条，暂不支持一次性迁移；"
+                    "请拆分为更小的文档或改用异步任务"
+                )
+            if offset is None:
+                break
+
+        if not source_points:
+            # 计数与扫描之间可能发生并发删除，保持与 count 一致的行为
+            raise DocumentNotFoundError(
+                f"部门 {source_dept} 下不存在有效文档 {normalized_doc_id}"
+            )
+
+        # 2. 重写点 ID。
+        #    点 ID 的哈希包含 dept_id：如果只改 payload 而不改点 ID，
+        #    将来向原部门重新上传同样内容时会生成相同的旧点 ID，
+        #    upsert 会把已经迁移到新部门的点“覆盖”回原部门。
+        #    occurrence 用于区分同一父块内完全相同的子块，规则与写入时一致。
+        occurrences: dict[tuple[str, str], int] = {}
+        new_points: list[PointStruct] = []
+        old_ids: list = []
+
+        for point in source_points:
+            payload = dict(point.payload or {})
+            parent_id = payload.get("parent_id")
+            text = payload.get("text")
+
+            if not isinstance(parent_id, str) or not parent_id.strip():
+                raise ValueError("文档分块缺少 parent_id，无法迁移")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("文档分块缺少 text，无法迁移")
+
+            key = (parent_id, text)
+            occurrence = occurrences.get(key, 0)
+            occurrences[key] = occurrence + 1
+
+            new_id = self._make_point_id(
+                target_dept,
+                normalized_doc_id,
+                parent_id,
+                text,
+                occurrence,
+            )
+            payload[DEPT_ID_FIELD] = target_dept
+            new_points.append(
+                PointStruct(
+                    id=new_id,
+                    vector=point.vector,
+                    payload=payload,
+                )
+            )
+            old_ids.append(point.id)
+
+        # 3. 先写入新点，再停用并删除旧点：
+        #    写入失败时源部门数据仍然有效，不会出现“文档消失”。
+        written_ids: list = []
+        try:
+            for start in range(0, len(new_points), UPSERT_BATCH_SIZE):
+                batch = new_points[start : start + UPSERT_BATCH_SIZE]
+                self._client.upsert(
+                    collection_name=self._collection_name,
+                    points=batch,
+                    wait=True,
+                )
+                written_ids.extend(item.id for item in batch)
+        except Exception:
+            self._rollback_new_points(written_ids, normalized_doc_id)
+            raise
+
+        # 4. 停用旧点；失败时回滚新点，保证源部门仍可检索
+        try:
+            self._client.set_payload(
+                collection_name=self._collection_name,
+                payload={IS_ACTIVE_FIELD: False},
+                points=old_ids,
+                wait=True,
+            )
+        except Exception:
+            try:
+                self._client.set_payload(
+                    collection_name=self._collection_name,
+                    payload={IS_ACTIVE_FIELD: True},
+                    points=old_ids,
+                    wait=True,
+                )
+            except Exception:
+                logger.exception(
+                    "迁移失败后恢复源部门分块状态失败：doc_id=%s",
+                    normalized_doc_id,
+                )
+            self._rollback_new_points(written_ids, normalized_doc_id)
+            raise
+
+        # 迁移已生效（新旧部门数据均已写好），下次检索时重建 BM25 索引
+        self._invalidate_bm25_cache()
+
+        # 5. 删除旧点只是清理工作。即使失败，旧点已经是 is_active=False，
+        #    不会出现在检索或文档列表中，可稍后手动清理。
+        try:
+            self._client.delete(
+                collection_name=self._collection_name,
+                points_selector=old_ids,
+                wait=True,
+            )
+        except Exception:
+            logger.warning(
+                "迁移后清理旧点失败（旧点已停用，不影响检索）：doc_id=%s",
+                normalized_doc_id,
+            )
+
+        logger.info(
+            "文档部门迁移完成：collection=%s, doc_id=%s, %s -> %s, 点数=%d",
+            self._collection_name,
+            normalized_doc_id,
+            source_dept,
+            target_dept,
+            len(new_points),
+        )
+        return len(new_points)
+
+    def delete_document(
+        self,
+        *,
+        doc_id: str,
+        dept_id: str,
+    ) -> int:
+        """删除文档在该部门下的**所有版本**（含历史版本）。
+
+        与版本更新时的软删除不同，这里会真正从集合中移除向量点：
+        文档管理页的“删除”语义是“从知识库移除”，保留不可见的历史点
+        只会持续占用存储，并且重新上传同内容时会复用这些点 ID，语义混乱。
+
+        安全约束：
+        - 必须提供 ``dept_id``，避免只凭 ``doc_id`` 误删其他租户的同名文档；
+        - 只删除 ``(dept_id, doc_id)`` 完全匹配的点，不会影响其他部门。
+
+        Args:
+            doc_id: 文档稳定标识。
+            dept_id: 文档所属部门。
+
+        Returns:
+            实际删除的向量点数量。
+
+        Raises:
+            DocumentNotFoundError: 该部门下不存在此文档的任何版本。
+            ValueError: 参数非法。
+            Exception: Qdrant 请求失败时原样抛出，由 API 层转换。
+        """
+        normalized_doc_id = self._validate_doc_id(doc_id)
+        normalized_dept = self._validate_dept_id(dept_id)
+
+        doc_filter = self._document_filter(normalized_dept, normalized_doc_id)
+        point_count = int(
+            self._client.count(
+                collection_name=self._collection_name,
+                count_filter=doc_filter,
+                exact=True,
+            ).count
+        )
+        if point_count == 0:
+            raise DocumentNotFoundError(
+                f"部门 {normalized_dept} 下不存在文档 {normalized_doc_id}"
+            )
+
+        self._client.delete(
+            collection_name=self._collection_name,
+            points_selector=doc_filter,
+            wait=True,
+        )
+
+        # 数据已变化，下一次 BM25 检索时按需重建索引
+        self._invalidate_bm25_cache()
+
+        logger.info(
+            "文档删除完成：collection=%s, dept_id=%s, doc_id=%s, 删除点数=%d",
+            self._collection_name,
+            normalized_dept,
+            normalized_doc_id,
+            point_count,
+        )
+        return point_count
+
+    def _rollback_new_points(
+        self,
+        point_ids: list,
+        doc_id: str,
+    ) -> None:
+        """迁移失败时尽力删除已写入的新点，避免留下半迁移数据。"""
+        if not point_ids:
+            return
+        try:
+            self._client.delete(
+                collection_name=self._collection_name,
+                points_selector=point_ids,
+                wait=True,
+            )
+        except Exception:
+            logger.exception(
+                "迁移回滚失败，可能残留半迁移分块：doc_id=%s, 点数=%d",
+                doc_id,
+                len(point_ids),
+            )
 
     # ------------------------------------------------------------------
     # 版本控制
@@ -710,7 +1293,28 @@ class QdrantRetriever:
         return deactivated
 
     @staticmethod
+    def _document_filter(dept_id: str, doc_id: str) -> Filter:
+        """构造“部门 + 文档”的过滤条件，不区分版本。
+
+        ``doc_id`` 默认取文件名，不同部门可能存在同名文档，
+        因此过滤条件必须同时包含 ``dept_id``。
+        """
+        return Filter(
+            must=[
+                FieldCondition(
+                    key=DEPT_ID_FIELD,
+                    match=MatchValue(value=dept_id),
+                ),
+                FieldCondition(
+                    key=DOC_ID_FIELD,
+                    match=MatchValue(value=doc_id),
+                ),
+            ]
+        )
+
+    @classmethod
     def _active_document_filter(
+        cls,
         dept_id: str,
         doc_id: str,
         *,
@@ -724,16 +1328,10 @@ class QdrantRetriever:
         if exclude_point_ids:
             must_not.append(HasIdCondition(has_id=list(exclude_point_ids)))
 
+        base = cls._document_filter(dept_id, doc_id)
         return Filter(
             must=[
-                FieldCondition(
-                    key=DEPT_ID_FIELD,
-                    match=MatchValue(value=dept_id),
-                ),
-                FieldCondition(
-                    key=DOC_ID_FIELD,
-                    match=MatchValue(value=doc_id),
-                ),
+                *(base.must or []),
                 FieldCondition(
                     key=IS_ACTIVE_FIELD,
                     match=MatchValue(value=True),
@@ -762,19 +1360,15 @@ class QdrantRetriever:
     # ------------------------------------------------------------------
     @staticmethod
     def _validate_dept_id(dept_id: Any, index: int | None = None) -> str:
-        """校验部门 ID。部门 ID 只作为 payload 值参与过滤，不做字符集限制。"""
-        location = f"第 {index} 条文档的 " if index is not None else ""
-        if not isinstance(dept_id, str):
-            raise ValueError(
-                f"{location}dept_id 必须是字符串，实际类型：{type(dept_id).__name__}"
-            )
+        """校验并归一化部门 ID。
 
-        normalized = dept_id.strip()
-        if not normalized:
-            raise ValueError(f"{location}dept_id 不能为空")
-        if len(normalized) > 128:
-            raise ValueError(f"{location}dept_id 长度不能超过 128 个字符")
-        return normalized
+        部门 ID 只作为 payload 值参与过滤，不做字符集限制；
+        但统一转为小写，避免 ``HR_dept`` 与 ``hr_dept`` 被当成两个租户
+        （Qdrant 的 keyword 匹配区分大小写）。历史数据可用
+        ``scripts/normalize_dept_ids.py`` 一次性迁移。
+        """
+        location = f"第 {index} 条文档的 " if index is not None else ""
+        return normalize_dept_id(dept_id, field=f"{location}dept_id")
 
     @staticmethod
     def _make_point_id(

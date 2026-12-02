@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -20,15 +21,19 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 
+from app.agent.context import warm_up_tokenizer
 from app.agent.graph import (
     DEFAULT_CHECKPOINT_DB_PATH,
     agent_graph_lifespan,
 )
+from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.demo import router as demo_router
+from app.api.dify import router as dify_router
 from app.api.deps import get_agent_graph
 from app.api.documents import router as documents_router
 from app.config import settings
+from app.core.user_store import init_user_db
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +61,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
 
+    # 初始化用户账号库：建表、同步内置账号、首次运行时写入测试员工
+    await asyncio.to_thread(init_user_db)
+
+    # 预加载分词器：tiktoken 首次使用可能下载词典，
+    # 放到启动阶段并卸载到线程池，避免阻塞事件循环或拖慢首个请求
+    tokenizer_ready = await asyncio.to_thread(warm_up_tokenizer)
+    logger.info(
+        "上下文分词器就绪：%s",
+        "tiktoken" if tokenizer_ready else "字符启发式估算（降级）",
+    )
+
     async with agent_graph_lifespan(DEFAULT_CHECKPOINT_DB_PATH) as graph:
         app.state.agent_graph = graph
         logger.info("应用启动完成：%s（环境=%s）", settings.app_name, settings.app_env)
@@ -73,8 +89,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# 登录鉴权：POST /api/auth/login（JWT）
+app.include_router(auth_router)
+
 # 业务路由：POST /api/chat（SSE）
 app.include_router(chat_router)
+
+# Dify 适配：POST /api/dify/retrieval（外部知识库检索）
+app.include_router(dify_router)
 
 # 开发调试页：GET /demo（浏览器端 SSE 联调）
 app.include_router(demo_router)

@@ -6,15 +6,30 @@
   - ``dept_id``: 部门 ID（必填，作为多租户隔离字段）
   - ``doc_id``: 文档稳定标识（可选，默认使用原始文件名）
 - 返回 JSON，包含切块数量、版本状态、写入/停用点数等。
+- ``GET /api/docs``：列出当前有效版本的文档及其所属部门。
 - ``GET /api/docs/departments``：按 dept_id 聚合当前有效版本的分块数量。
+- ``PATCH /api/docs/{doc_id}/department``：把文档当前有效版本迁移到目标部门。
+- ``DELETE /api/docs/{doc_id}``：删除文档在指定部门下的所有版本（含历史版本）。
 
 处理流程：
-    保存临时文件 -> PDF 解析为 Markdown -> Parent-Child 切块
-    -> Embedding + 写入 Qdrant（带 doc_hash 版本控制）-> 删除临时文件
+    保存临时文件 -> 页级诊断（可选 OCR 扫描页）-> PDF 解析为 Markdown
+    -> Parent-Child 切块 -> Embedding + 写入 Qdrant（带 doc_hash 版本控制）
+    -> 删除临时文件
+
+OCR：
+- 始终执行页级诊断，响应中的 ``ocr`` 与 ``warnings`` 会说明扫描页/空白页；
+- ``OCR_MODE=auto`` 对无文本层的扫描页调用本地 OCR，``force`` 重新识别含图页；
+- OCR 引擎未安装时自动降级为“仅诊断”，不会阻断文字版 PDF 入库。
+
+权限：
+- 本模块所有接口仅限管理员（``role=admin``）；
+- 未登录返回 401，非管理员返回 403，判断发生在任何业务逻辑之前。
 
 状态码：
 - 200: 入库成功（含 ``unchanged``，表示内容未修改）
 - 400: 文件为空、类型不支持、解析失败、切块为空
+- 401: 未登录或 Token 无效
+- 403: 非管理员
 - 413: 文件超过大小上限
 - 502: Embedding 服务调用失败
 - 503: Embedding 未配置
@@ -37,14 +52,23 @@ import uuid
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from qdrant_client.http.exceptions import ResponseHandlingException
 
+from app.api.auth import CurrentUser, require_admin
+from app.config import settings
 from app.core.chunking import process_document
 from app.core.embedding import EmbeddingConfigurationError, EmbeddingServiceError
-from app.core.pdf_parser import PDFParseError, parse_pdf_to_markdown
-from app.core.retriever import get_retriever
+from app.core.ocr import OcrConfig, OcrReport, extract_markdown
+from app.core.pdf_parser import PDFParseError
+from app.core.retriever import (
+    MAX_DOCUMENT_LIST_ITEMS,
+    DocumentConflictError,
+    DocumentNotFoundError,
+    get_retriever,
+)
+from app.core.tenant import normalize_dept_id
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +84,7 @@ MAX_UPLOAD_MB = MAX_UPLOAD_BYTES // (1024 * 1024)
 # 分块读取大小，避免一次把大文件读进内存
 READ_CHUNK_SIZE = 1024 * 1024
 
-# 部门 ID / 文档 ID 长度上限，与 QdrantRetriever 的校验保持一致
-MAX_DEPT_ID_LENGTH = 128
+# 部门 ID 长度上限由 app.core.tenant 统一维护；这里只保留文档 ID 上限
 MAX_DOC_ID_LENGTH = 256
 
 
@@ -80,8 +103,20 @@ class UploadResponse(BaseModel):
     written_points: int = Field(description="本次写入的向量点数")
     deactivated_points: int = Field(description="本次停用的旧版本点数")
     doc_hash: str = Field(description="原始文件字节的 SHA-256")
+    ingest_hash: str = Field(
+        description=(
+            "入库版本哈希：无扫描页时等于 doc_hash；"
+            "含扫描页时额外包含 OCR 处理结果，确保安装/升级 OCR 后能重新入库"
+        )
+    )
     size_bytes: int = Field(description="文件大小（字节）")
     elapsed_seconds: float = Field(description="服务端处理耗时（秒）")
+    ocr: dict = Field(
+        description="页级诊断与 OCR 结果（P0/P1）：页面分类、识别页号、引擎状态等"
+    )
+    warnings: list[str] = Field(
+        description="可展示给用户的提示，如扫描页识别结果、空白页跳过、OCR 不可用等"
+    )
 
 
 class DepartmentSummary(BaseModel):
@@ -93,12 +128,56 @@ class DepartmentSummary(BaseModel):
     )
 
 
+class DocumentSummary(BaseModel):
+    """文档管理列表项。"""
+
+    doc_id: str = Field(description="文档稳定标识")
+    dept_id: str = Field(description="所属部门")
+    filename: str = Field(description="上传时的原始文件名；历史数据回退为 doc_id")
+    doc_hash: str = Field(description="当前有效版本的 SHA-256")
+    chunk_count: int = Field(description="当前有效版本的分块数量")
+    indexed_at: str | None = Field(description="最近一次入库时间（UTC ISO 8601）")
+
+
+class UpdateDepartmentRequest(BaseModel):
+    """修改文档所属部门的请求体。"""
+
+    dept_id: str = Field(
+        description=(
+            "文档当前所属部门。必须显式提供，用于定位文档并防止跨租户误改："
+            "doc_id 默认取文件名，不同部门可能存在同名文档"
+        )
+    )
+    new_dept_id: str = Field(description="目标部门 ID")
+
+
+class UpdateDepartmentResponse(BaseModel):
+    """修改文档所属部门的结果。"""
+
+    doc_id: str = Field(description="文档稳定标识")
+    dept_id: str = Field(description="迁移前部门")
+    new_dept_id: str = Field(description="迁移后部门")
+    updated_points: int = Field(description="实际更新的有效分块数量")
+    message: str = Field(description="可直接展示给用户的结果说明")
+
+
+class DeleteDocumentResponse(BaseModel):
+    """删除文档的结果。"""
+
+    doc_id: str = Field(description="文档稳定标识")
+    dept_id: str = Field(description="文档所属部门")
+    deleted_points: int = Field(description="实际删除的向量点数量（含历史版本）")
+    message: str = Field(description="可直接展示给用户的结果说明")
+
+
 @router.get(
     "/departments",
     response_model=list[DepartmentSummary],
     summary="查询已入库部门",
 )
-async def get_departments() -> list[DepartmentSummary]:
+async def get_departments(
+    current_user: CurrentUser = Depends(require_admin),
+) -> list[DepartmentSummary]:
     """按 ``dept_id`` 聚合当前有效版本的分块数量。
 
     ``count`` 统计的是向量点（子块）数量，不是文档数量。
@@ -121,12 +200,216 @@ async def get_departments() -> list[DepartmentSummary]:
     return [DepartmentSummary(**row) for row in rows]
 
 
+@router.get(
+    "",
+    response_model=list[DocumentSummary],
+    summary="列出已入库文档",
+)
+async def get_documents(
+    current_user: CurrentUser = Depends(require_admin),
+    dept_id: str | None = Query(
+        None,
+        description="只看指定部门；不传则返回所有部门",
+    ),
+    limit: int = Query(
+        MAX_DOCUMENT_LIST_ITEMS,
+        ge=1,
+        le=MAX_DOCUMENT_LIST_ITEMS,
+        description="最多返回的文档数量",
+    ),
+) -> list[DocumentSummary]:
+    """列出当前有效版本（``is_active=True``）的文档。
+
+    文档唯一键是 ``(dept_id, doc_id)``：``doc_id`` 默认取文件名，
+    不同部门可能存在同名文档，因此不能只用 ``doc_id`` 定位。
+    """
+    normalized_dept = _normalize_dept_id(dept_id) if dept_id is not None else None
+
+    try:
+        rows = await asyncio.to_thread(
+            _list_documents_sync,
+            normalized_dept,
+            limit,
+        )
+    except ValueError as exc:
+        logger.warning("文档列表参数不合法：%s", exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ResponseHandlingException as exc:
+        logger.exception("查询文档列表失败：Qdrant 不可用")
+        raise HTTPException(
+            status_code=503,
+            detail="向量数据库不可用，请稍后重试",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("查询文档列表失败")
+        raise HTTPException(
+            status_code=500,
+            detail="查询文档列表失败",
+        ) from exc
+
+    return [DocumentSummary(**row) for row in rows]
+
+
+@router.patch(
+    "/{doc_id:path}/department",
+    response_model=UpdateDepartmentResponse,
+    summary="修改文档所属部门",
+)
+async def update_document_department(
+    doc_id: str,
+    request: UpdateDepartmentRequest,
+    current_user: CurrentUser = Depends(require_admin),
+) -> UpdateDepartmentResponse:
+    """把文档当前有效版本迁移到目标部门。
+
+    - 只更新 ``is_active=True`` 的分块，历史版本仍留在原部门；
+    - 必须提供当前部门 ``dept_id``，避免只凭 ``doc_id`` 误改其他租户的数据；
+    - 目标部门已存在同一 ``doc_id`` 的有效文档时返回 409，避免出现两份有效版本。
+    """
+    normalized_doc_id = _normalize_path_doc_id(doc_id)
+    source_dept = _normalize_dept_id(request.dept_id)
+    target_dept = _normalize_dept_id(request.new_dept_id)
+
+    if source_dept == target_dept:
+        raise HTTPException(
+            status_code=400,
+            detail="目标部门与当前部门相同，无需修改",
+        )
+
+    try:
+        updated_points = await asyncio.to_thread(
+            _move_document_department_sync,
+            normalized_doc_id,
+            source_dept,
+            target_dept,
+        )
+    except DocumentNotFoundError as exc:
+        logger.warning(
+            "文档不存在，无法迁移部门：dept_id=%s, doc_id=%s",
+            source_dept,
+            normalized_doc_id,
+        )
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except DocumentConflictError as exc:
+        logger.warning(
+            "目标部门已存在同名文档：dept_id=%s, new_dept_id=%s, doc_id=%s",
+            source_dept,
+            target_dept,
+            normalized_doc_id,
+        )
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        logger.warning("修改文档部门参数不合法：%s", exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ResponseHandlingException as exc:
+        logger.exception("修改文档部门失败：Qdrant 不可用")
+        raise HTTPException(
+            status_code=503,
+            detail="向量数据库不可用，请稍后重试",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("修改文档部门失败：doc_id=%s", normalized_doc_id)
+        raise HTTPException(
+            status_code=500,
+            detail="修改文档部门失败",
+        ) from exc
+
+    logger.info(
+        "文档部门修改成功：doc_id=%s, %s -> %s, 更新点数=%d",
+        normalized_doc_id,
+        source_dept,
+        target_dept,
+        updated_points,
+    )
+    return UpdateDepartmentResponse(
+        doc_id=normalized_doc_id,
+        dept_id=source_dept,
+        new_dept_id=target_dept,
+        updated_points=updated_points,
+        message=(
+            f"已将文档 {normalized_doc_id} 从 {source_dept} 迁移到 "
+            f"{target_dept}，更新 {updated_points} 个有效分块"
+        ),
+    )
+
+
+@router.delete(
+    "/{doc_id:path}",
+    response_model=DeleteDocumentResponse,
+    summary="删除文档",
+)
+async def delete_document(
+    doc_id: str,
+    current_user: CurrentUser = Depends(require_admin),
+    dept_id: str = Query(
+        ...,
+        description=(
+            "文档所属部门。必须显式提供，避免只凭 doc_id 误删其他租户的同名文档"
+        ),
+    ),
+) -> DeleteDocumentResponse:
+    """删除文档在指定部门下的所有版本（含历史版本）。
+
+    - 不做软删除：历史版本同样会被移除，避免继续占用存储；
+    - 只删除 ``(dept_id, doc_id)`` 完全匹配的点，其他部门不受影响；
+    - 文档不存在时返回 404。
+    """
+    normalized_doc_id = _normalize_path_doc_id(doc_id)
+    normalized_dept = _normalize_dept_id(dept_id)
+
+    try:
+        deleted_points = await asyncio.to_thread(
+            _delete_document_sync,
+            normalized_doc_id,
+            normalized_dept,
+        )
+    except DocumentNotFoundError as exc:
+        logger.warning(
+            "文档不存在，无法删除：dept_id=%s, doc_id=%s",
+            normalized_dept,
+            normalized_doc_id,
+        )
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        logger.warning("删除文档参数不合法：%s", exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ResponseHandlingException as exc:
+        logger.exception("删除文档失败：Qdrant 不可用")
+        raise HTTPException(
+            status_code=503,
+            detail="向量数据库不可用，请稍后重试",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("删除文档失败：doc_id=%s", normalized_doc_id)
+        raise HTTPException(
+            status_code=500,
+            detail="删除文档失败",
+        ) from exc
+
+    logger.info(
+        "文档删除成功：doc_id=%s, dept_id=%s, 删除点数=%d",
+        normalized_doc_id,
+        normalized_dept,
+        deleted_points,
+    )
+    return DeleteDocumentResponse(
+        doc_id=normalized_doc_id,
+        dept_id=normalized_dept,
+        deleted_points=deleted_points,
+        message=(
+            f"已从 {normalized_dept} 删除文档 {normalized_doc_id}，"
+            f"共移除 {deleted_points} 个分块"
+        ),
+    )
+
+
 @router.post(
     "/upload",
     response_model=UploadResponse,
     summary="上传 PDF 并入库",
 )
 async def upload_document(
+    current_user: CurrentUser = Depends(require_admin),
     file: UploadFile = File(..., description="待入库的 PDF 文件"),
     dept_id: str = Form(..., description="部门 ID，用于多租户隔离"),
     doc_id: str | None = Form(
@@ -148,9 +431,10 @@ async def upload_document(
 
     try:
         size_bytes, doc_hash = await _save_upload(file, temp_path)
-        markdown = await _parse_pdf(temp_path, filename)
+        markdown, ocr_report = await _parse_pdf(temp_path, filename)
         docs = await _chunk_markdown(markdown, normalized_dept)
-        result = await _ingest(docs, stable_doc_id, doc_hash)
+        ingest_hash = _compute_ingest_hash(doc_hash, markdown, ocr_report)
+        result = await _ingest(docs, stable_doc_id, ingest_hash, filename)
 
         elapsed = round(time.perf_counter() - started, 3)
         logger.info(
@@ -181,9 +465,12 @@ async def upload_document(
             ),
             written_points=result.written_points,
             deactivated_points=result.deactivated_points,
-            doc_hash=result.doc_hash,
+            doc_hash=doc_hash,
+            ingest_hash=result.doc_hash,
             size_bytes=size_bytes,
             elapsed_seconds=elapsed,
+            ocr=ocr_report.as_dict(),
+            warnings=ocr_report.warnings(),
         )
     finally:
         await _remove_temp_file(temp_path)
@@ -232,10 +519,39 @@ async def _save_upload(
     return size, hasher.hexdigest()
 
 
-async def _parse_pdf(path: Path, filename: str) -> str:
-    """在线程池中执行 PDF 解析，避免阻塞事件循环。"""
+async def _parse_pdf(path: Path, filename: str) -> tuple[str, OcrReport]:
+    """在线程池中执行 PDF 解析 + 扫描页 OCR，避免阻塞事件循环。"""
+    cfg = OcrConfig(
+        mode=settings.ocr_mode,
+        engine=settings.ocr_engine,
+        languages=tuple(
+            lang.strip()
+            for lang in settings.ocr_languages.split(",")
+            if lang.strip()
+        ),
+        dpi=settings.ocr_dpi,
+        min_text_chars=settings.ocr_min_text_chars,
+        image_area_ratio=settings.ocr_image_area_ratio,
+        image_max_text_chars=settings.ocr_image_max_text_chars,
+        image_region_min_area_ratio=settings.ocr_image_region_min_area_ratio,
+        min_confidence=settings.ocr_min_confidence,
+        max_pages=settings.ocr_max_pages,
+        timeout_seconds=settings.ocr_timeout_seconds,
+    )
     try:
-        return await asyncio.to_thread(parse_pdf_to_markdown, path)
+        markdown, report = await asyncio.to_thread(extract_markdown, path, cfg)
+        logger.info(
+            "PDF 解析完成：file=%s, pages=%d, text_pages=%s, ocr_pages=%s, "
+            "failed_pages=%s, engine=%s, used=%s",
+            filename,
+            report.pages_total,
+            report.pages_text,
+            report.pages_ocr,
+            report.pages_failed,
+            report.engine,
+            report.used,
+        )
+        return markdown, report
     except PDFParseError as exc:
         logger.warning("PDF 解析失败：file=%s, error=%s", filename, exc)
         raise HTTPException(
@@ -269,10 +585,59 @@ def _list_departments_sync() -> list[dict]:
     return retriever.list_departments()
 
 
+def _list_documents_sync(
+    dept_id: str | None,
+    limit: int,
+) -> list[dict]:
+    """同步执行文档列表聚合（在线程池中调用）。"""
+    retriever = get_retriever()
+    return retriever.list_documents(dept_id=dept_id, limit=limit)
+
+
+def _move_document_department_sync(
+    doc_id: str,
+    dept_id: str,
+    new_dept_id: str,
+) -> int:
+    """同步执行文档部门迁移（在线程池中调用）。"""
+    retriever = get_retriever()
+    return retriever.move_document_department(
+        doc_id=doc_id,
+        dept_id=dept_id,
+        new_dept_id=new_dept_id,
+    )
+
+
+def _delete_document_sync(doc_id: str, dept_id: str) -> int:
+    """同步执行文档删除（在线程池中调用）。"""
+    retriever = get_retriever()
+    return retriever.delete_document(doc_id=doc_id, dept_id=dept_id)
+
+
+def _compute_ingest_hash(
+    doc_hash: str,
+    markdown: str,
+    ocr_report: OcrReport,
+) -> str:
+    """计算用于版本判断的入库哈希。
+
+    纯文字 PDF 保持原有 ``doc_hash``，避免升级后全量重复入库；
+    含扫描页时把 OCR 后的 Markdown 也纳入哈希，这样：
+    - OCR 从关闭变为启用后，处理结果变化会触发重新入库；
+    - OCR 引擎升级导致识别文本变化时，同样会更新版本；
+    - 相同文件 + 相同处理结果仍返回 ``unchanged``。
+    """
+    if not ocr_report.pages_ocr:
+        return doc_hash
+    fingerprint = f"{doc_hash}\x1f{markdown}"
+    return hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
+
+
 def _ingest_sync(
     docs: list[dict],
     doc_id: str,
     doc_hash: str,
+    filename: str | None,
 ):
     """同步执行 Embedding + Qdrant 写入（在线程池中调用）。"""
     retriever = get_retriever()
@@ -280,6 +645,7 @@ def _ingest_sync(
         docs,
         doc_id=doc_id,
         doc_hash=doc_hash,
+        filename=filename,
     )
 
 
@@ -287,10 +653,17 @@ async def _ingest(
     docs: list[dict],
     doc_id: str,
     doc_hash: str,
+    filename: str | None = None,
 ):
     """在线程池中执行向量化与入库。"""
     try:
-        return await asyncio.to_thread(_ingest_sync, docs, doc_id, doc_hash)
+        return await asyncio.to_thread(
+            _ingest_sync,
+            docs,
+            doc_id,
+            doc_hash,
+            filename,
+        )
     except EmbeddingConfigurationError as exc:
         logger.exception("Embedding 未配置：%s", exc)
         raise HTTPException(
@@ -321,15 +694,11 @@ async def _ingest(
 # 参数校验与临时文件清理
 # =====================================================================
 def _normalize_dept_id(value: str) -> str:
-    normalized = (value or "").strip()
-    if not normalized:
-        raise HTTPException(status_code=400, detail="dept_id 不能为空")
-    if len(normalized) > MAX_DEPT_ID_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"dept_id 长度不能超过 {MAX_DEPT_ID_LENGTH} 个字符",
-        )
-    return normalized
+    """校验并统一转为小写，避免同一部门因大小写不同被拆成两个租户。"""
+    try:
+        return normalize_dept_id(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _normalize_filename(value: str | None) -> str:
@@ -358,6 +727,19 @@ def _normalize_doc_id(value: str | None, filename: str) -> str:
     return candidate
 
 
+def _normalize_path_doc_id(value: str) -> str:
+    """校验路径参数中的 doc_id（不允许为空）。"""
+    normalized = (value or "").strip()
+    if not normalized:
+        raise HTTPException(status_code=400, detail="doc_id 不能为空")
+    if len(normalized) > MAX_DOC_ID_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"doc_id 长度不能超过 {MAX_DOC_ID_LENGTH} 个字符",
+        )
+    return normalized
+
+
 async def _remove_temp_file(path: Path) -> None:
     """删除临时文件。
 
@@ -383,4 +765,12 @@ async def _remove_temp_file(path: Path) -> None:
     )
 
 
-__all__ = ["DepartmentSummary", "UploadResponse", "router"]
+__all__ = [
+    "DeleteDocumentResponse",
+    "DepartmentSummary",
+    "DocumentSummary",
+    "UpdateDepartmentRequest",
+    "UpdateDepartmentResponse",
+    "UploadResponse",
+    "router",
+]

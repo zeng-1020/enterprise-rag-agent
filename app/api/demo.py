@@ -71,6 +71,20 @@ _DEMO_HTML = """<!doctype html>
   <div class="card">
     <h1>RAG SSE 流式对话调试</h1>
     <p class="hint">POST /api/chat · 事件类型：status / answer / done / error</p>
+    <div class="row" style="align-items:flex-end">
+      <div>
+        <label for="username">用户名</label>
+        <input id="username" value="admin_user" autocomplete="username">
+      </div>
+      <div>
+        <label for="password">密码</label>
+        <input id="password" type="password" value="admin123" autocomplete="current-password">
+      </div>
+      <div style="flex:0 0 auto">
+        <button id="login" class="primary">登录</button>
+      </div>
+    </div>
+    <p id="loginState" class="meta">未登录：请先获取 JWT</p>
     <div class="row">
       <div>
         <label for="dept">dept_id（部门隔离）</label>
@@ -119,10 +133,58 @@ _DEMO_HTML = """<!doctype html>
   const answerEl = document.getElementById("answer");
   const resultEl = document.getElementById("result");
   const rawEl = document.getElementById("raw");
+  const usernameEl = document.getElementById("username");
+  const passwordEl = document.getElementById("password");
+  const loginBtn = document.getElementById("login");
+  const loginStateEl = document.getElementById("loginState");
 
   threadEl.value = "web-" + Date.now();
 
   let controller = null;
+  let token = "";
+
+  function setLoginState(message, ok) {
+    loginStateEl.textContent = message;
+    loginStateEl.className = "meta " + (ok ? "badge" : "");
+  }
+
+  async function login() {
+    const username = usernameEl.value.trim();
+    const password = passwordEl.value;
+    if (!username || !password) {
+      setLoginState("用户名和密码不能为空", false);
+      return;
+    }
+
+    loginBtn.disabled = true;
+    setLoginState("登录中…", false);
+    try {
+      const body = new URLSearchParams();
+      body.set("username", username);
+      body.set("password", password);
+      const response = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+      });
+      const data = await response.json().catch(function () { return {}; });
+      if (!response.ok) {
+        throw new Error(typeof data.detail === "string" ? data.detail : "HTTP " + response.status);
+      }
+      token = data.access_token || "";
+      if (!token) throw new Error("服务端未返回访问令牌");
+      setLoginState(
+        "已登录：" + data.username + "（" + data.role +
+        (data.dept_id ? " · " + data.dept_id : "") + "）",
+        true
+      );
+    } catch (err) {
+      token = "";
+      setLoginState("登录失败：" + (err.message || err), false);
+    } finally {
+      loginBtn.disabled = false;
+    }
+  }
 
   function now() {
     return (performance.now() / 1000).toFixed(2);
@@ -193,10 +255,19 @@ _DEMO_HTML = """<!doctype html>
       badge.className = "badge" + (ok ? "" : " no");
       badge.textContent = "is_relevant=" + data.is_relevant;
       resultEl.appendChild(badge);
+      const usage = data.context_usage || {};
+      let usageText = "";
+      if (usage.kept_blocks != null) {
+        usageText = "  上下文=" + usage.kept_blocks + "块/" +
+          usage.used_tokens + "tokens" +
+          (usage.truncated ? "(裁剪" + usage.dropped_blocks + "块)" : "");
+      }
       resultEl.appendChild(document.createTextNode(
         "  retry_count=" + data.retry_count +
         "  thread_id=" + data.thread_id +
-        "  分片=" + stats.chunks + "  字符=" + stats.chars
+        "  分片=" + stats.chunks + "  字符=" + stats.chars +
+        (data.query_condensed ? "  已补全查询" : "") +
+        usageText
       ));
       stateEl.textContent = "完成，耗时 " + now() + "s";
     } else if (event === "error") {
@@ -212,6 +283,10 @@ _DEMO_HTML = """<!doctype html>
   }
 
   async function send() {
+    if (!token) {
+      stateEl.textContent = "请先登录获取 JWT";
+      return;
+    }
     reset();
     const payload = {
       dept_id: deptEl.value.trim(),
@@ -232,7 +307,10 @@ _DEMO_HTML = """<!doctype html>
     try {
       const response = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer " + token,
+        },
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
@@ -241,6 +319,10 @@ _DEMO_HTML = """<!doctype html>
         const text = await response.text();
         stateEl.textContent = "HTTP " + response.status;
         resultEl.textContent = text;
+        if (response.status === 401) {
+          token = "";
+          setLoginState("登录已过期，请重新登录", false);
+        }
         return;
       }
 
@@ -275,6 +357,10 @@ _DEMO_HTML = """<!doctype html>
     }
   }
 
+  loginBtn.addEventListener("click", login);
+  passwordEl.addEventListener("keydown", function (event) {
+    if (event.key === "Enter") login();
+  });
   sendBtn.addEventListener("click", send);
   abortBtn.addEventListener("click", function () {
     if (controller) controller.abort();

@@ -17,6 +17,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from app.core.tenant import normalize_dept_id
+
 # 子块目标长度（字符数）。约 200 字既能保证语义完整，又便于精确召回。
 CHILD_CHUNK_SIZE = 200
 
@@ -36,7 +38,8 @@ def process_document(markdown_text: str, dept_id: str) -> list[dict]:
 
     Args:
         markdown_text: 已由 PDF 转换得到的 Markdown 文本。
-        dept_id: 部门 ID，原样写入每个子块的 payload，用于后续按部门隔离。
+        dept_id: 部门 ID，标准化（去空白、转小写）后写入每个子块的 payload，
+            用于后续按部门隔离。
 
     Returns:
         子块字典列表。每个字典包含以下 payload：
@@ -62,9 +65,8 @@ def process_document(markdown_text: str, dept_id: str) -> list[dict]:
     if not isinstance(dept_id, str):
         raise TypeError(f"dept_id 必须是字符串，实际类型：{type(dept_id).__name__}")
 
-    normalized_dept_id = dept_id.strip()
-    if not normalized_dept_id:
-        raise ValueError("dept_id 不能为空")
+    # 数据入口统一标准化：避免 HR_dept / hr_dept 写入同一文档时被拆成两个租户
+    normalized_dept_id = normalize_dept_id(dept_id)
 
     if CHILD_CHUNK_SIZE <= 0:
         raise ValueError("CHILD_CHUNK_SIZE 必须大于 0")

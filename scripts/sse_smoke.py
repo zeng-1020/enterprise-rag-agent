@@ -4,9 +4,14 @@
     .\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --port 8000
 并且 .env 已配置可用的 Embedding / LLM，且知识库中已有可命中的文档。
 
+脚本会先用内置测试账号登录获取 JWT：
+- 默认使用 admin_user（管理员），通过 --dept-id 指定知识库所在部门；
+- 员工账号也可使用，但其请求中的 dept_id 会被服务端忽略，
+  实际生效的是 Token 内的部门（越权防御见 scripts/auth_smoke.py）。
+
 用法：
     .\\.venv\\Scripts\\python.exe scripts\\sse_smoke.py
-    .\\.venv\\Scripts\\python.exe scripts\\sse_smoke.py --question "年假有几天？" --dept-id smoke_dept_a
+    .\\.venv\\Scripts\\python.exe scripts\\sse_smoke.py --username hr_user --password hr123456
 """
 
 from __future__ import annotations
@@ -17,6 +22,16 @@ import sys
 import time
 
 import httpx
+
+
+def _is_loopback(base_url: str) -> bool:
+    """判断是否访问本机。
+
+    Windows 的系统代理（注册表）会被 httpx 读取，但不会应用其中的
+    ProxyOverride 例外列表，导致访问 127.0.0.1 也被转发到代理并收到 502。
+    因此访问本机时显式关闭环境代理。
+    """
+    return httpx.URL(base_url).host in {"127.0.0.1", "localhost", "::1"}
 
 
 def _configure_stdout() -> None:
@@ -32,17 +47,20 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="POST /api/chat SSE 冒烟测试")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
-    parser.add_argument("--dept-id", default="smoke_dept_a")
+    parser.add_argument("--username", default="admin_user")
+    parser.add_argument("--password", default="admin123")
+    parser.add_argument("--dept-id", default="hr_dept")
     parser.add_argument("--thread-id", default=f"sse-smoke-{int(time.time())}")
-    parser.add_argument("--question", default="入职满一年的员工每年有多少天年假？")
+    parser.add_argument("--question", default="出差住宿标准是多少？")
     parser.add_argument("--timeout", type=float, default=180.0)
     args = parser.parse_args()
 
     base = args.base_url.rstrip("/")
+    trust_env = not _is_loopback(base)
 
     # 健康检查：确认服务与 Agent 图均已就绪
     try:
-        health = httpx.get(f"{base}/health", timeout=10)
+        health = httpx.get(f"{base}/health", timeout=10, trust_env=trust_env)
         health.raise_for_status()
     except Exception as exc:  # noqa: BLE001
         print(f"[FAIL] 无法访问 {base}/health：{type(exc).__name__}: {exc}")
@@ -50,6 +68,27 @@ def main() -> int:
         return 2
 
     print(f"[health] {health.json()}")
+
+    # 登录获取 JWT；后续请求必须携带 Authorization: Bearer <token>
+    try:
+        login = httpx.post(
+            f"{base}/api/auth/login",
+            data={"username": args.username, "password": args.password},
+            timeout=10,
+            trust_env=trust_env,
+        )
+        login.raise_for_status()
+        token_info = login.json()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[FAIL] 登录失败：{type(exc).__name__}: {exc}")
+        return 2
+
+    print(
+        f"[login] user={token_info.get('username')} "
+        f"role={token_info.get('role')} dept={token_info.get('dept_id')} "
+        f"expires_in={token_info.get('expires_in')}s"
+    )
+    headers = {"Authorization": f"Bearer {token_info['access_token']}"}
 
     url = f"{base}/api/chat"
     payload = {
@@ -68,7 +107,14 @@ def main() -> int:
     first_token_seconds: float | None = None
 
     timeout = httpx.Timeout(args.timeout, connect=10.0)
-    with httpx.stream("POST", url, json=payload, timeout=timeout) as response:
+    with httpx.stream(
+        "POST",
+        url,
+        json=payload,
+        headers=headers,
+        timeout=timeout,
+        trust_env=trust_env,
+    ) as response:
         if response.status_code != 200:
             print(f"[FAIL] HTTP {response.status_code}: {response.read().decode('utf-8', 'replace')}")
             return 1
@@ -125,7 +171,9 @@ def main() -> int:
     else:
         print(
             f"[PASS] 收到 done 事件：is_relevant={done_payload.get('is_relevant')}, "
-            f"retry_count={done_payload.get('retry_count')}"
+            f"retry_count={done_payload.get('retry_count')}, "
+            f"query_condensed={done_payload.get('query_condensed')}, "
+            f"context_usage={json.dumps(done_payload.get('context_usage'), ensure_ascii=False)}"
         )
         if done_payload.get("thread_id") != args.thread_id:
             print(

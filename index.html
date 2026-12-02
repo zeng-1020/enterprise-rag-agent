@@ -3,91 +3,1453 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Enterprise Agentic RAG Console</title>
+  <title>企业知识库 · 卷宗调阅</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@500;600;700&display=swap" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            paper: "var(--paper)",
+            "paper-2": "var(--paper-2)",
+            "paper-3": "var(--paper-3)",
+            ink: "var(--ink)",
+            "ink-soft": "var(--ink-soft)",
+            archive: "var(--archive)",
+            rule: "var(--rule)",
+            "rule-strong": "var(--rule-strong)",
+            seal: "var(--seal)",
+            "seal-text": "var(--seal-text)",
+            "seal-tint": "var(--seal-tint)"
+          },
+          fontFamily: {
+            serif: ['"Noto Serif SC"', '"Songti SC"', '"SimSun"', "serif"],
+            sans: ['"Noto Sans SC"', '"Source Han Sans SC"', '"Microsoft YaHei"', "system-ui", "sans-serif"],
+            mono: ['"IBM Plex Mono"', '"Noto Sans Mono"', '"Cascadia Mono"', "Consolas", "monospace"]
+          },
+          borderRadius: { archival: "2px" }
+        }
+      }
+    };
+  </script>
+  <script>
+    // 在首屏渲染前确定主题，避免浅色页面闪一下再变深色
+    (function () {
+      try {
+        const stored = localStorage.getItem("theme");
+        const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (stored === "dark" || (!stored && prefersDark)) {
+          document.documentElement.classList.add("dark");
+        }
+      } catch (err) {
+        // 隐私模式下 localStorage 不可用，按系统偏好由 Tailwind 的媒体查询处理
+      }
+    })();
+  </script>
   <style>
+    :root {
+      --paper: #F6F3EC;
+      --paper-2: #EFEADF;
+      --paper-3: #E5DDCD;
+      --surface: #FBF8F1;
+      --ink: #1C1A17;
+      --ink-soft: #46413A;
+      --archive: #655F55;
+      --rule: rgba(28, 26, 23, 0.16);
+      --rule-strong: rgba(28, 26, 23, 0.34);
+      --seal: #C2402A;
+      --seal-text: #A93A25;
+      --seal-hover: #A93A25;
+      --seal-tint: rgba(194, 64, 42, 0.10);
+      --field: rgba(28, 26, 23, 0.045);
+      --focus: #1C1A17;
+      --shadow: 0 22px 48px -30px rgba(28, 26, 23, 0.42);
+      --shadow-soft: 0 12px 30px -24px rgba(28, 26, 23, 0.34);
+      --grain: rgba(28, 26, 23, 0.025);
+    }
+    html.dark {
+      --paper: #1A1714;
+      --paper-2: #221E1A;
+      --paper-3: #2B2620;
+      --surface: #1F1B17;
+      --ink: #EDE9E0;
+      --ink-soft: #CFC8BB;
+      --archive: #A69E92;
+      --rule: rgba(237, 233, 224, 0.14);
+      --rule-strong: rgba(237, 233, 224, 0.30);
+      --seal: #C2402A;
+      --seal-text: #E8927B;
+      --seal-hover: #D4553E;
+      --seal-tint: rgba(194, 64, 42, 0.18);
+      --field: rgba(237, 233, 224, 0.05);
+      --focus: #EDE9E0;
+      --shadow: 0 26px 56px -28px rgba(0, 0, 0, 0.78);
+      --shadow-soft: 0 16px 36px -24px rgba(0, 0, 0, 0.66);
+      --grain: rgba(237, 233, 224, 0.022);
+    }
+    html {
+      color-scheme: light;
+    }
+    html.dark {
+      color-scheme: dark;
+    }
+    body {
+      background-color: var(--paper);
+      background-image:
+        radial-gradient(1100px 520px at 8% -12%, var(--paper-2), transparent 62%),
+        radial-gradient(900px 480px at 104% 108%, var(--paper-2), transparent 58%);
+      color: var(--ink);
+      font-feature-settings: "kern" 1, "liga" 1;
+      text-rendering: optimizeLegibility;
+    }
+    #appBody {
+      height: 100vh;
+      height: 100dvh;
+    }
+    ::selection {
+      background: var(--seal);
+      color: #F6F3EC;
+    }
+    :focus {
+      outline: none;
+    }
+    :focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 3px;
+    }
     .scrollbar-thin {
       scrollbar-width: thin;
-      scrollbar-color: #334155 transparent;
+      scrollbar-color: var(--rule-strong) transparent;
     }
     .scrollbar-thin::-webkit-scrollbar {
-      width: 8px;
-      height: 8px;
+      width: 6px;
+      height: 6px;
     }
     .scrollbar-thin::-webkit-scrollbar-track {
       background: transparent;
     }
     .scrollbar-thin::-webkit-scrollbar-thumb {
-      background: #334155;
-      border-radius: 9999px;
+      background: var(--rule-strong);
+      border-radius: 0;
     }
     .scrollbar-thin::-webkit-scrollbar-thumb:hover {
-      background: #475569;
+      background: var(--archive);
     }
+
+    /* ---------- 卷宗版式基础 ---------- */
+    .stamp {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 38px;
+      height: 38px;
+      flex: 0 0 auto;
+      border: 1px solid var(--rule-strong);
+      background: var(--surface);
+      box-shadow: inset 0 0 0 3px var(--paper), inset 0 0 0 4px var(--rule);
+      color: var(--ink);
+      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
+      font-size: 19px;
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: 0.04em;
+    }
+    .mono-label {
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--archive);
+      letter-spacing: 0.02em;
+    }
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      padding-bottom: 9px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--rule);
+    }
+    .section-head .section-num,
+    .section-head .mono-label {
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      color: var(--archive);
+      letter-spacing: 0.02em;
+    }
+    .section-head .section-num {
+      color: var(--seal-text);
+    }
+    .section-head .section-title {
+      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    /* ---------- 按钮：方角、细边、无阴影 ---------- */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 36px;
+      padding: 8px 12px;
+      border: 1px solid var(--rule-strong);
+      border-radius: 2px;
+      background: transparent;
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.2;
+      white-space: nowrap;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
+      cursor: pointer;
+    }
+    .btn:hover {
+      background: var(--field);
+    }
+    .btn:active {
+      transform: translateY(1px);
+    }
+    .btn-small {
+      min-height: 32px;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+    .btn-icon {
+      width: 36px;
+      height: 36px;
+      min-height: 0;
+      padding: 0;
+    }
+    .btn-primary {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: var(--paper);
+      box-shadow: 0 1px 0 var(--rule-strong);
+    }
+    .btn-primary:hover {
+      background: var(--ink-soft);
+      border-color: var(--ink-soft);
+    }
+    .btn-seal {
+      background: var(--seal);
+      border-color: var(--seal);
+      color: #F6F3EC;
+      box-shadow: 0 1px 0 var(--rule-strong);
+    }
+    .btn-seal:hover {
+      background: var(--seal-hover);
+      border-color: var(--seal-hover);
+    }
+    .btn-quiet {
+      border-color: transparent;
+      color: var(--ink-soft);
+    }
+    .btn-quiet:hover {
+      background: var(--field);
+      color: var(--ink);
+    }
+    .btn-danger-ghost {
+      border-color: transparent;
+      color: var(--seal-text);
+    }
+    .btn-danger-ghost:hover {
+      background: var(--seal-tint);
+    }
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    /* ---------- 表单 ---------- */
+    .field {
+      width: 100%;
+      min-height: 40px;
+      padding: 10px 12px;
+      border: 1px solid var(--rule-strong);
+      border-radius: 2px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 14px;
+      line-height: 1.4;
+      transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+    }
+    .field::placeholder {
+      color: var(--archive);
+      opacity: 1;
+    }
+    .field:hover {
+      background: var(--paper-2);
+    }
+    .field:focus {
+      border-color: var(--ink);
+      background: var(--surface);
+      box-shadow: 0 0 0 3px var(--seal-tint);
+    }
+    .field:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      background: var(--paper-2);
+    }
+    .field.is-invalid {
+      border-color: var(--seal);
+      box-shadow: 0 0 0 3px var(--seal-tint);
+    }
+    .field-select {
+      width: auto;
+      min-height: 32px;
+      padding: 7px 10px;
+      background: var(--surface);
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+    }
+    .field-inline {
+      width: 9rem;
+      min-height: 32px;
+      padding: 7px 10px;
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+    }
+
+    /* ---------- 待归档卷宗 ---------- */
+    .drop-zone {
+      position: relative;
+      display: block;
+      padding: 20px;
+      border: 1px solid var(--rule-strong);
+      border-radius: 2px;
+      background: linear-gradient(180deg, var(--surface), var(--paper-2));
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .drop-zone::before {
+      content: "";
+      position: absolute;
+      inset: 6px;
+      border: 1px solid var(--rule);
+      pointer-events: none;
+      transition: border-color 120ms ease;
+    }
+    .drop-zone:hover,
+    .drop-zone:focus-visible {
+      background: var(--paper-3);
+      border-color: var(--ink);
+    }
+    .drop-zone:hover::before,
+    .drop-zone:focus-visible::before {
+      border-color: var(--rule-strong);
+    }
+    .drop-zone.is-dragging {
+      background: var(--paper-3);
+      border-color: var(--seal);
+      box-shadow: 0 0 0 3px var(--seal-tint);
+    }
+    .drop-zone.is-dragging::before {
+      border-color: var(--seal);
+    }
+    .drop-zone-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      color: var(--archive);
+    }
+    .drop-zone-title {
+      display: block;
+      margin-top: 16px;
+      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.4;
+      color: var(--ink);
+    }
+    .drop-zone-note {
+      display: block;
+      margin-top: 6px;
+      font-size: 12px;
+      line-height: 1.7;
+      color: var(--archive);
+    }
+    .upload-result {
+      margin-top: 12px;
+      padding: 9px 12px;
+      border: 1px solid var(--rule);
+      border-left: 3px solid var(--archive);
+      border-radius: 2px;
+      background: var(--paper-2);
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.7;
+      color: var(--archive);
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+      transition: border-color 160ms ease, color 160ms ease, background-color 160ms ease;
+    }
+    .upload-result.is-idle {
+      color: var(--archive);
+      border-left-color: var(--archive);
+    }
+    .upload-result.is-uploading {
+      color: var(--ink-soft);
+      border-left-color: var(--ink-soft);
+      background: var(--surface);
+    }
+    .upload-result.is-success {
+      color: var(--ink);
+      border-left-color: var(--ink);
+      background: var(--surface);
+    }
+    .upload-result.is-error {
+      color: var(--seal-text);
+      border-left-color: var(--seal);
+      background: var(--seal-tint);
+    }
+
+    /* ---------- 当前部门：印章红页边标记 ---------- */
+    .dept-block {
+      border-left: 2px solid var(--seal);
+      padding-left: 14px;
+    }
+    .dept-id {
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 18px;
+      font-weight: 500;
+      line-height: 1.4;
+      color: var(--seal-text);
+      word-break: break-all;
+    }
+    .note-error {
+      padding-left: 10px;
+      border-left: 1px solid var(--seal);
+      font-size: 12px;
+      line-height: 1.7;
+      color: var(--seal-text);
+    }
+
+    /* ---------- 状态与空态 ---------- */
+    .status-bar {
+      border-bottom: 1px solid var(--rule);
+      background: var(--paper-2);
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      color: var(--archive);
+    }
+    .status-square {
+      width: 6px;
+      height: 6px;
+      flex: 0 0 auto;
+      background: var(--seal);
+      animation: status-pulse 1.8s ease-in-out infinite;
+    }
+    .empty-dossier {
+      position: relative;
+      width: 100%;
+      max-width: 470px;
+      padding: 30px 32px 28px;
+      overflow: hidden;
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+    .empty-dossier::before {
+      content: "";
+      position: absolute;
+      top: -1px;
+      left: -1px;
+      width: 76px;
+      height: 3px;
+      background: var(--seal);
+    }
+    .empty-dossier::after {
+      content: "卷" / "";
+      position: absolute;
+      right: 14px;
+      bottom: -18px;
+      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
+      font-size: 104px;
+      font-weight: 700;
+      line-height: 1;
+      color: var(--paper-2);
+      opacity: 0.9;
+      pointer-events: none;
+    }
+    .empty-dossier > * {
+      position: relative;
+      z-index: 1;
+    }
+    .empty-rule {
+      width: 36px;
+      height: 1px;
+      margin-bottom: 16px;
+      background: var(--rule-strong);
+    }
+    .empty-title {
+      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
+      font-size: 24px;
+      font-weight: 600;
+      line-height: 1.3;
+      color: var(--ink);
+    }
+    .empty-hint {
+      margin-top: 10px;
+      font-size: 14px;
+      line-height: 1.8;
+      color: var(--ink-soft);
+    }
+    .empty-entry {
+      margin-top: 18px;
+      padding: 0 0 3px;
+      border: 0;
+      border-bottom: 1px solid var(--seal);
+      background: transparent;
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .empty-entry:hover {
+      color: var(--seal-text);
+    }
+
+    /* ---------- 消息：提问为签条，答复为正文 ---------- */
+    .msg-row {
+      display: flex;
+      width: 100%;
+      max-width: 820px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    .msg-row.is-user {
+      justify-content: flex-end;
+    }
+    .msg-wrap {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .msg-row.is-user .msg-wrap {
+      align-items: flex-end;
+    }
+    .msg-bubble {
+      max-width: 100%;
+      font-size: 15px;
+      line-height: 1.8;
+      word-break: break-word;
+    }
+    .msg-bubble.is-user {
+      max-width: 640px;
+      padding: 11px 15px;
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+      background: var(--paper-2);
+      box-shadow: var(--shadow-soft);
+    }
+    .msg-bubble.is-ai {
+      width: 100%;
+      padding: 2px 0 2px 18px;
+      border-left: 1px solid var(--rule-strong);
+    }
+    .msg-bubble.is-user::before,
+    .msg-bubble.is-ai::before {
+      display: block;
+      margin-bottom: 7px;
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.5;
+      letter-spacing: 0.08em;
+      color: var(--archive);
+    }
+    .msg-bubble.is-user::before {
+      content: "提问";
+    }
+    .msg-bubble.is-ai::before {
+      content: "答复";
+    }
+    .msg-content.is-placeholder {
+      color: var(--archive);
+    }
+    .msg-meta {
+      width: 100%;
+      margin-top: 6px;
+      opacity: 0.55;
+      transition: opacity 160ms ease;
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.6;
+      color: var(--archive);
+    }
+    .group:hover > .msg-meta,
+    .group:focus-within > .msg-meta {
+      opacity: 1;
+    }
+    @media (hover: none) {
+      .msg-meta {
+        opacity: 1;
+      }
+    }
+    .msg-error {
+      max-width: 820px;
+      padding: 10px 14px;
+      border: 1px solid var(--seal);
+      border-left-width: 3px;
+      border-radius: 2px;
+      background: var(--seal-tint);
+      font-size: 14px;
+      line-height: 1.7;
+      color: var(--seal-text);
+    }
+
+    /* ---------- Markdown ---------- */
+    .md-body {
+      line-height: 1.8;
+    }
+    .md-h {
+      margin: 22px 0 9px;
+      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
+      font-size: 17px;
+      font-weight: 600;
+      line-height: 1.4;
+      color: var(--ink);
+    }
+    .md-body > .md-h:first-child {
+      margin-top: 0;
+    }
+    .md-p {
+      margin: 0 0 14px;
+    }
+    .md-p:last-child {
+      margin-bottom: 0;
+    }
+    .md-ul {
+      margin: 0 0 14px;
+      padding-left: 20px;
+      list-style: disc;
+    }
+    .md-ol {
+      margin: 0 0 14px;
+      padding-left: 20px;
+      list-style: decimal;
+    }
+    .md-ul li,
+    .md-ol li {
+      margin: 7px 0;
+    }
+    .md-ul li::marker,
+    .md-ol li::marker {
+      color: var(--archive);
+    }
+    .md-quote {
+      margin: 0 0 14px;
+      padding-left: 12px;
+      border-left: 2px solid var(--rule-strong);
+      color: var(--ink-soft);
+    }
+    .md-code {
+      margin: 0 0 14px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      border: 1px solid var(--rule);
+      background: var(--paper-2);
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.7;
+    }
+    .md-strong {
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .md-code-inline {
+      padding: 1px 4px;
+      border: 1px solid var(--rule);
+      border-radius: 2px;
+      background: var(--paper-2);
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+    }
+
+    /* ---------- 引用系统：全篇唯一的强调 ---------- */
+    .citation {
+      display: inline;
+      position: relative;
+      top: -0.42em;
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      line-height: 1;
+      font-weight: 500;
+      color: var(--seal-text);
+      white-space: nowrap;
+      cursor: pointer;
+      vertical-align: baseline;
+    }
+    .citation:hover {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .doc-link {
+      color: var(--ink);
+      border-bottom: 1px solid var(--seal);
+      cursor: pointer;
+    }
+    .doc-link:hover {
+      color: var(--seal-text);
+    }
+
     .typing::after {
       content: "▍";
       margin-left: 2px;
-      color: #818cf8;
+      color: var(--seal-text);
       animation: blink 1s steps(2, start) infinite;
     }
+
+    /* ---------- 输入区 ---------- */
+    .composer {
+      border-top: 1px solid var(--rule);
+      background: var(--paper);
+    }
+    .composer-inner {
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 4px 6px 4px 16px;
+      border: 1px solid var(--rule-strong);
+      border-radius: 2px;
+      background: var(--surface);
+      box-shadow: var(--shadow-soft);
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .composer-inner:focus-within {
+      border-color: var(--ink);
+      box-shadow: 0 0 0 3px var(--seal-tint), var(--shadow-soft);
+    }
+    .composer-inner textarea {
+      min-height: 48px;
+      max-height: 144px;
+      min-width: 0;
+      flex: 1;
+      padding: 11px 0;
+      border: 0;
+      background: transparent;
+      color: var(--ink);
+      font-size: 15px;
+      line-height: 1.7;
+      resize: none;
+      outline: none;
+    }
+    .composer-inner textarea::placeholder {
+      color: var(--archive);
+      opacity: 1;
+    }
+
+    /* ---------- 弹层 ---------- */
+    .overlay {
+      background: rgba(28, 26, 23, 0.38);
+      -webkit-backdrop-filter: blur(3px);
+      backdrop-filter: blur(3px);
+      animation: overlay-in 160ms ease-out both;
+    }
+    html.dark .overlay {
+      background: rgba(8, 7, 6, 0.72);
+    }
+    .modal-sheet {
+      position: relative;
+      border: 1px solid var(--rule-strong);
+      border-radius: 2px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+      animation: modal-in 180ms ease-out both;
+    }
+    .modal-sheet::before,
+    .login-sheet::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 2;
+      width: 72px;
+      height: 3px;
+      background: var(--seal);
+      pointer-events: none;
+    }
+    .modal-head {
+      border-bottom: 1px solid var(--rule-strong);
+      background: var(--paper-2);
+    }
+    .modal-foot {
+      border-top: 1px solid var(--rule);
+      background: var(--paper-2);
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.7;
+      color: var(--archive);
+    }
+
+    /* ---------- 目录表格 ---------- */
+    .ledger {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .ledger th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding: 11px 12px;
+      border-bottom: 1px solid var(--rule-strong);
+      background: var(--paper-2);
+      color: var(--archive);
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      text-align: left;
+    }
+    .ledger td {
+      padding: 12px;
+      border-bottom: 1px solid var(--rule);
+      color: var(--ink-soft);
+      vertical-align: top;
+    }
+    .ledger tbody tr:hover td {
+      background: var(--paper-2);
+    }
+    .ledger tbody tr:last-child td {
+      border-bottom: 0;
+    }
+    .table-empty {
+      padding: 60px 16px !important;
+      text-align: center;
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      color: var(--archive);
+    }
+    .table-empty.is-error {
+      color: var(--seal-text);
+    }
+    .ledger-name {
+      font-weight: 500;
+      color: var(--ink);
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .ledger-sub {
+      margin-top: 4px;
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 11px;
+      color: var(--archive);
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .ledger-num {
+      text-align: right;
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink-soft);
+    }
+    .ledger-hash {
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 11px;
+      color: var(--archive);
+    }
+    .ledger-time {
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 11px;
+      color: var(--archive);
+      white-space: nowrap;
+    }
+    .ledger-actions {
+      text-align: right;
+    }
+    .ledger-actionbox {
+      display: flex;
+      justify-content: flex-end;
+      gap: 4px;
+    }
+    .ledger-name-line {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ledger-mono-name {
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink);
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .ledger-mono {
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      color: var(--ink-soft);
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+
+    /* ---------- 提示条与连接状态 ---------- */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      z-index: 70;
+      max-width: min(440px, calc(100vw - 32px));
+      padding: 11px 16px;
+      transform: translateX(-50%);
+      border: 1px solid var(--rule-strong);
+      border-radius: 2px;
+      background: var(--ink);
+      color: var(--paper);
+      box-shadow: var(--shadow);
+      font-size: 13px;
+      line-height: 1.6;
+      pointer-events: none;
+      animation: toast-in 180ms ease-out both;
+    }
+    .toast.is-error {
+      background: var(--seal);
+      border-color: var(--seal-hover);
+      color: #F6F3EC;
+    }
+    .toast.is-success {
+      background: var(--ink);
+      color: var(--paper);
+    }
+    .conn-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      flex: 0 0 auto;
+      background: var(--archive);
+    }
+    .conn-dot.is-online {
+      background: var(--ink);
+      animation: conn-pulse 2.4s ease-out infinite;
+    }
+    .conn-dot.is-offline {
+      background: var(--seal);
+    }
+    .conn-text {
+      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      font-size: 12px;
+      color: var(--archive);
+    }
+    .conn-text.is-online {
+      color: var(--ink-soft);
+    }
+    .conn-text.is-offline {
+      color: var(--seal-text);
+    }
+
+    /* ---------- 登录 ---------- */
+    .login-sheet {
+      position: relative;
+      border: 1px solid var(--rule-strong);
+      border-radius: 2px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+      animation: modal-in 200ms ease-out both;
+    }
+    .login-sheet > div:first-child,
+    .login-sheet > div:last-child {
+      background: var(--paper-2);
+    }
+    .auth-loading {
+      position: fixed;
+      inset: 0;
+      z-index: 75;
+      background-color: var(--paper);
+      background-image: radial-gradient(720px 360px at 50% 0%, var(--paper-2), transparent 70%);
+    }
+    .auth-spinner {
+      width: 14px;
+      height: 14px;
+      border: 2px solid var(--rule);
+      border-top-color: var(--seal);
+      border-radius: 50%;
+      animation: spin 900ms linear infinite;
+    }
+
+    /* ---------- 动效：仅一次编排入场 + 引用响应 ---------- */
     @keyframes blink {
       50% { opacity: 0; }
     }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    @keyframes sheet-in {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes overlay-in {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes modal-in {
+      from { opacity: 0; transform: translateY(6px) scale(0.994); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes toast-in {
+      from { opacity: 0; transform: translate(-50%, 8px); }
+      to { opacity: 1; transform: translate(-50%, 0); }
+    }
+    @keyframes status-pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    @keyframes conn-pulse {
+      0% { box-shadow: 0 0 0 0 var(--rule); }
+      70%, 100% { box-shadow: 0 0 0 5px transparent; }
+    }
+    #appShell {
+      animation: sheet-in 260ms ease-out both;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #appShell,
+      .overlay,
+      .modal-sheet,
+      .login-sheet,
+      .toast {
+        animation: none;
+      }
+      .typing::after,
+      .auth-spinner,
+      .status-square,
+      .conn-dot.is-online {
+        animation: none;
+      }
+      .btn:active {
+        transform: none;
+      }
+    }
+
+    /* ---------- 统一视觉层：页眉、工作区、响应式 ---------- */
+    .app-header {
+      position: relative;
+      z-index: 20;
+      background: var(--paper);
+      box-shadow: 0 1px 0 var(--rule);
+    }
+    .app-header::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 76px;
+      height: 2px;
+      background: var(--seal);
+      pointer-events: none;
+    }
+    .app-header .brand-title {
+      font-size: 18px;
+      letter-spacing: 0.06em;
+    }
+    .app-header .brand-subtitle {
+      letter-spacing: 0.01em;
+    }
+    .header-actions.header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .library-panel.library-panel {
+      background: var(--paper);
+    }
+    .chat-panel.chat-panel {
+      background-color: var(--paper);
+      background-image:
+        repeating-linear-gradient(to bottom, transparent 0 31px, var(--grain) 31px 32px),
+        radial-gradient(760px 420px at 50% -10%, var(--paper-2), transparent 68%);
+    }
+    .composer-hint {
+      line-height: 1.6;
+      letter-spacing: 0.01em;
+    }
+    #statusText {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .citation:focus-visible,
+    .doc-link:focus-visible {
+      outline-offset: 1px;
+    }
+
+    /* 手机/平板：问答优先，卷宗室下置；整页可滚动，避免上下区域互相挤压 */
+    @media (max-width: 1023px) {
+      .workspace.workspace {
+        overflow-y: auto;
+        overflow-x: hidden;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+      }
+      .workspace > .chat-panel {
+        order: 1;
+        flex: 0 0 auto;
+        height: 72vh;
+        min-height: 72vh;
+        height: 72dvh;
+        min-height: 72dvh;
+      }
+      .workspace > .library-panel {
+        order: 2;
+        border-top: 1px solid var(--rule);
+        border-bottom: 0;
+      }
+      .library-panel.library-panel {
+        padding: 16px;
+      }
+      .btn-small,
+      .field-select,
+      .field-inline {
+        min-height: 36px;
+      }
+    }
+    @media (min-width: 1024px) {
+      .workspace.workspace {
+        overflow: hidden;
+      }
+      .workspace > .chat-panel {
+        order: 0;
+        flex: 1 1 0%;
+        height: auto;
+        min-height: 0;
+      }
+      .workspace > .library-panel {
+        order: 0;
+      }
+      .library-panel.library-panel {
+        overflow-y: auto;
+      }
+    }
+
+    @media (max-width: 767px) {
+      .app-header.app-header {
+        padding: 10px 12px;
+        gap: 8px 10px;
+      }
+      .app-header .brand-title {
+        font-size: 16px;
+      }
+      .app-header .stamp {
+        width: 32px;
+        height: 32px;
+        font-size: 16px;
+        box-shadow: inset 0 0 0 2px var(--paper), inset 0 0 0 3px var(--rule);
+      }
+      .header-actions.header-actions {
+        flex: 1 1 100%;
+        justify-content: flex-start;
+        gap: 6px;
+      }
+      .header-actions .btn-small {
+        padding: 6px 8px;
+      }
+      #deptSelect {
+        max-width: 7.5rem;
+      }
+      #userName {
+        max-width: 96px;
+      }
+      #customDeptBox {
+        flex: 1 1 100%;
+      }
+      #customDeptBox .field-inline {
+        flex: 1 1 auto;
+        width: auto;
+        min-width: 0;
+      }
+    }
+
+    @media (max-width: 639px) {
+      #userBadge {
+        gap: 6px;
+        padding-left: 8px;
+      }
+      #userRole {
+        max-width: 112px;
+      }
+      .empty-dossier {
+        padding: 24px 22px 22px;
+      }
+      .empty-dossier::after {
+        right: 8px;
+        bottom: -14px;
+        font-size: 84px;
+      }
+      .empty-title {
+        font-size: 21px;
+      }
+      .empty-entry {
+        padding: 6px 0 4px;
+      }
+      .composer.composer {
+        padding: 10px 12px 12px;
+      }
+      .composer-inner {
+        padding-left: 12px;
+        gap: 8px;
+      }
+      .composer-inner textarea {
+        font-size: 16px;
+      }
+      input.field,
+      textarea.field,
+      select.field {
+        font-size: 16px;
+      }
+      #deptSelect {
+        max-width: 9rem;
+      }
+      .toast {
+        bottom: 16px;
+      }
+    }
+
+    /* 手机端弹层铺满屏幕，表格转为字段卡片，避免横向滚动 */
+    @media (max-width: 640px) {
+      #docsModal,
+      #usersModal {
+        padding: 0;
+      }
+      #docsModal > .modal-sheet,
+      #usersModal > .modal-sheet {
+        width: 100%;
+        max-width: none;
+        height: 100vh;
+        height: 100dvh;
+        max-height: 100vh;
+        max-height: 100dvh;
+        border: 0;
+        border-radius: 0;
+      }
+      #docsModal .modal-head,
+      #usersModal .modal-head {
+        padding: 12px 14px;
+      }
+      #docsModal .modal-foot,
+      #usersModal .modal-foot {
+        padding: 10px 14px;
+      }
+      #docsModal .ledger,
+      #usersModal .ledger {
+        min-width: 0 !important;
+      }
+    }
+
+    /* 窄屏弹层中的表格转为字段卡片，避免横向滚动 */
+    @media (max-width: 1023px) {
+      .ledger {
+        min-width: 0 !important;
+      }
+      .ledger thead {
+        display: none;
+      }
+      .ledger,
+      .ledger tbody,
+      .ledger tr,
+      .ledger td {
+        display: block;
+        width: 100%;
+      }
+      .ledger tbody {
+        padding: 12px;
+      }
+      .ledger tbody tr {
+        margin: 0 0 10px;
+        padding: 12px 14px;
+        border: 1px solid var(--rule);
+        background: var(--surface);
+        box-shadow: var(--shadow-soft);
+      }
+      .ledger tbody tr:last-child {
+        margin-bottom: 0;
+      }
+      .ledger tbody tr:hover td {
+        background: transparent;
+      }
+      .ledger td {
+        padding: 4px 0;
+        border-bottom: 0;
+      }
+      .ledger td[data-label]::before {
+        content: attr(data-label);
+        display: block;
+        margin-bottom: 2px;
+        font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+        font-size: 11px;
+        letter-spacing: 0.08em;
+        color: var(--archive);
+      }
+      .ledger td.ledger-num,
+      .ledger td.ledger-time,
+      .ledger td.ledger-actions {
+        text-align: left;
+        white-space: normal;
+      }
+      .ledger td.ledger-actions {
+        padding-top: 8px;
+      }
+      .ledger td.ledger-actions .ledger-actionbox {
+        justify-content: flex-start;
+      }
+      .ledger td.table-empty {
+        padding: 40px 8px !important;
+      }
+      .ledger td.table-empty::before {
+        display: none;
+      }
+    }
+
+    @media (max-height: 560px) {
+      .login-sheet.login-sheet {
+        max-height: calc(100vh - 24px);
+        max-height: calc(100dvh - 24px);
+        overflow-y: auto;
+      }
+      .empty-dossier {
+        padding: 18px 20px;
+      }
+      .empty-dossier::after {
+        bottom: -10px;
+        font-size: 64px;
+      }
+      .empty-rule {
+        margin-bottom: 10px;
+      }
+      .empty-title {
+        font-size: 19px;
+      }
+      .empty-hint {
+        margin-top: 6px;
+        font-size: 13px;
+      }
+      .empty-entry {
+        margin-top: 12px;
+      }
+    }
   </style>
 </head>
-<body class="h-screen overflow-hidden bg-slate-900 font-mono text-slate-200 antialiased">
-  <div class="flex h-full flex-col">
-    <!-- 顶部导航 -->
-    <header class="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-700/70 bg-slate-900/95 px-4 py-2 sm:px-6">
+<body id="appBody" class="h-screen overflow-hidden bg-paper font-sans text-ink antialiased">
+  <div id="appShell" class="flex h-full flex-col" inert>
+    <!-- 顶部页眉：卷宗题名与归档控制 -->
+    <header class="app-header flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-rule bg-paper px-4 py-3 sm:px-6">
       <div class="flex min-w-0 items-center gap-3">
-        <span class="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-indigo-400 shadow-[0_0_12px_rgba(129,140,248,0.9)]"></span>
-        <h1 class="truncate text-sm font-semibold tracking-wider text-slate-100 sm:text-base">
-          Enterprise Agentic RAG Console
-        </h1>
-        <span class="hidden rounded border border-indigo-500/40 px-2 py-0.5 text-[10px] uppercase tracking-[0.2em] text-indigo-300 md:inline">
-          Agentic RAG
-        </span>
+        <div class="stamp" aria-hidden="true">卷</div>
+        <div class="min-w-0">
+          <h1 class="brand-title truncate font-serif text-[17px] font-semibold tracking-wide text-ink">
+            企业知识库 · 卷宗调阅
+          </h1>
+          <p class="brand-subtitle hidden font-mono text-xs text-archive sm:block">多租户 RAG · 答案可追溯至引用出处</p>
+        </div>
+        <span class="mono-label hidden md:inline">[Agentic RAG]</span>
       </div>
-      <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
-        <label for="deptSelect" class="hidden text-[11px] uppercase tracking-widest text-slate-500 sm:inline">
-          dept_id
+      <div class="header-actions flex shrink-0 flex-wrap items-center justify-end gap-2">
+        <button
+          id="themeToggle"
+          type="button"
+          aria-label="切换深浅色主题"
+          aria-pressed="false"
+          title="切换到深色模式"
+          class="btn btn-icon"
+        >
+          <!-- 浅色模式下显示月亮：点击进入深色 -->
+          <svg class="h-4 w-4 dark:hidden" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21.752 15.002A9.72 9.72 0 0 1 18 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 0 0 3 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 0 0 9.002-5.998Z" />
+          </svg>
+          <!-- 深色模式下显示太阳：点击回到浅色 -->
+          <svg class="hidden h-4 w-4 dark:block" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386-1.591 1.591M21 12h-2.25m-.386 6.364-1.591-1.591M12 18.75V21m-4.773-4.227-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0Z" />
+          </svg>
+        </button>
+        <div
+          id="userBadge"
+          class="hidden items-center gap-2 border-l border-rule pl-3"
+        >
+          <span
+            id="userAvatar"
+            class="flex h-6 w-6 shrink-0 items-center justify-center border border-rule-strong font-serif text-xs font-semibold text-ink"
+            aria-hidden="true"
+          ></span>
+          <div class="min-w-0 leading-tight">
+            <p id="userName" class="max-w-[120px] truncate text-xs font-medium text-ink"></p>
+            <p id="userRole" class="max-w-[150px] truncate font-mono text-xs text-archive"></p>
+          </div>
+          <button
+            id="logoutBtn"
+            type="button"
+            title="退出登录"
+            class="btn btn-quiet btn-small"
+          >
+            退出
+          </button>
+        </div>
+        <button
+          id="docsBtn"
+          type="button"
+          class="btn btn-quiet btn-small"
+        >
+          文档管理
+        </button>
+        <button
+          id="usersBtn"
+          type="button"
+          class="btn btn-quiet btn-small"
+        >
+          用户管理
+        </button>
+        <label id="deptSelectLabel" for="deptSelect" class="hidden font-mono text-xs text-archive sm:inline">
+          部门
         </label>
         <select
           id="deptSelect"
-          class="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 disabled:opacity-50"
+          class="field field-select"
         >
-          <!-- 接口返回数据前的兜底选项；有数据时由 JS 动态替换 -->
-          <option value="HR_dept">HR_dept</option>
+          <!-- 接口返回数据前的兜底选项；dept_id 统一小写 -->
+          <option value="hr_dept">hr_dept</option>
           <option value="finance_dept">finance_dept</option>
           <option value="legal_dept">legal_dept</option>
         </select>
         <button
           id="newDeptBtn"
           type="button"
-          class="rounded-md border border-indigo-500/60 bg-indigo-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-300 transition hover:bg-indigo-500/20 hover:text-indigo-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 disabled:cursor-not-allowed disabled:opacity-50"
+          class="btn btn-primary btn-small"
         >
           + 新建部门
         </button>
-        <div id="customDeptBox" class="hidden items-center gap-1">
+        <div id="customDeptBox" class="hidden items-center gap-2">
           <input
             id="customDeptInput"
             type="text"
             maxlength="128"
             autocomplete="off"
+            aria-label="新建部门 ID"
             placeholder="marketing_dept"
-            class="w-36 rounded-md border border-indigo-500/60 bg-slate-800 px-2 py-1.5 text-[11px] text-slate-100 placeholder:text-slate-500 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/40 disabled:opacity-50"
+            class="field field-inline"
           >
           <button
             id="customDeptConfirm"
             type="button"
-            class="rounded-md border border-emerald-500/50 bg-emerald-500/10 px-2 py-1.5 text-[11px] text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
+            class="btn btn-primary btn-small"
           >
             确定
           </button>
           <button
             id="customDeptCancel"
             type="button"
-            class="rounded-md border border-slate-600 px-2 py-1.5 text-[11px] text-slate-400 transition hover:text-slate-200 disabled:opacity-50"
+            class="btn btn-quiet btn-small"
           >
             取消
           </button>
@@ -95,85 +1457,133 @@
       </div>
     </header>
 
-    <div class="flex min-h-0 flex-1 flex-col lg:flex-row">
+    <div class="workspace flex min-h-0 flex-1 flex-col lg:flex-row">
       <!-- 左侧：知识库 -->
-      <aside class="flex w-full shrink-0 flex-col border-b border-slate-700/70 bg-slate-900/70 p-5 lg:w-[30%] lg:max-w-[440px] lg:border-b-0 lg:border-r">
-        <div class="mb-5 flex items-center justify-between">
-          <h2 class="text-xs font-semibold uppercase tracking-[0.25em] text-slate-400">Knowledge Base</h2>
-          <span id="deptLabel" class="rounded bg-indigo-500/10 px-2 py-0.5 text-[10px] text-indigo-300">HR_dept</span>
+      <aside class="library-panel scrollbar-thin flex w-full shrink-0 flex-col border-b border-rule bg-paper p-5 lg:w-[30%] lg:max-w-[430px] lg:border-b-0 lg:border-r">
+        <div class="mb-5 flex items-baseline justify-between gap-3 border-b border-rule pb-2">
+          <h2 class="font-serif text-[15px] font-semibold text-ink">卷宗室</h2>
+          <span class="mono-label">[PDF]</span>
         </div>
 
-        <label
-          id="dropZone"
-          for="fileInput"
-          role="button"
-          tabindex="0"
-          class="group flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-600 bg-slate-800/30 px-4 py-10 text-center transition hover:border-indigo-500 hover:bg-indigo-500/5 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-        >
-          <input id="fileInput" type="file" accept=".pdf,application/pdf" class="sr-only">
-          <svg class="mb-3 h-9 w-9 text-slate-500 transition group-hover:text-indigo-400" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 16.5V9.75m0 0 3 3m-3-3-3 3M6.75 19.5a4.5 4.5 0 0 1-1.41-8.775 5.25 5.25 0 0 1 10.233-2.33 3 3 0 0 1 3.758 3.848A3.752 3.752 0 0 1 18 19.5H6.75Z" />
-          </svg>
-          <p id="uploadTitle" class="text-sm text-slate-300 transition group-hover:text-slate-100">
-            点击或拖拽 PDF 到此处
-          </p>
-          <p class="mt-1 text-[11px] text-slate-500">单个文件 ≤ 50 MB · 自动解析并入库</p>
-        </label>
+        <section id="uploadSection">
+          <div class="section-head">
+            <span class="section-num">§01</span>
+            <h3 class="section-title">卷宗归档</h3>
+          </div>
+          <label
+            id="dropZone"
+            for="fileInput"
+            role="button"
+            tabindex="0"
+            class="drop-zone"
+          >
+            <input id="fileInput" type="file" accept=".pdf,application/pdf" class="sr-only">
+            <span class="drop-zone-head">
+              <span>[PDF] 待编目</span>
+              <span>≤ 50 MB</span>
+            </span>
+            <span id="uploadTitle" class="drop-zone-title">点击或拖拽 PDF 至此</span>
+            <span class="drop-zone-note">自动解析、切分，并写入本部门卷宗目录。</span>
+          </label>
+        </section>
 
         <div
           id="uploadResult"
-          class="mt-4 whitespace-pre-line rounded-lg border border-slate-700/70 bg-slate-800/40 p-3 text-xs leading-relaxed text-slate-400"
+          class="upload-result"
+          role="status"
+          aria-live="polite"
         >等待上传…</div>
 
-        <div class="mt-auto space-y-3 border-t border-slate-700/70 pt-4">
-          <div class="flex items-center gap-2 text-xs">
-            <span id="connDot" class="h-2 w-2 rounded-full bg-slate-500"></span>
-            <span id="connText" class="text-slate-400">检测连接中…</span>
+        <section class="mt-6">
+          <div class="section-head">
+            <span class="section-num">§02</span>
+            <h3 class="section-title">当前部门</h3>
           </div>
-          <div class="flex items-center justify-between text-[10px] text-slate-600">
+          <div class="dept-block">
+            <p id="deptLabel" class="dept-id">hr_dept</p>
+            <p id="deptHint" class="mt-2 text-xs leading-relaxed text-ink-soft">
+              上传与问答都会写入该部门，切换部门会开启新会话。
+            </p>
+            <div
+              id="deptListError"
+              class="note-error mt-3 hidden items-start justify-between gap-2"
+            >
+              <span>部门列表加载失败，下拉框可能不是最新。</span>
+              <button
+                id="deptRetryBtn"
+                type="button"
+                class="shrink-0 border-b border-seal pb-0.5 font-mono text-xs text-seal-text"
+              >
+                重试
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <div class="mt-auto border-t border-rule pt-4">
+          <p class="mono-label mb-2">§03 连接状态</p>
+          <div class="flex items-center gap-2">
+            <span id="connDot" class="conn-dot"></span>
+            <span id="connText" class="conn-text">检测连接中…</span>
+          </div>
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-archive">
             <span>v0.1.0 · FastAPI + LangGraph</span>
-            <a href="/docs" target="_blank" rel="noreferrer" class="transition hover:text-indigo-400">API Docs ↗</a>
+            <a href="/docs" target="_blank" rel="noreferrer" class="hover:text-ink">API Docs ↗</a>
           </div>
         </div>
       </aside>
 
-      <!-- 右侧：对话区 -->
-      <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-slate-950/40">
+      <!-- 右侧：调阅区 -->
+      <main class="chat-panel flex min-h-0 min-w-0 flex-1 flex-col bg-paper">
         <!-- SSE 状态栏 -->
         <div
           id="statusBar"
-          class="hidden shrink-0 items-center gap-3 border-b border-indigo-500/30 bg-indigo-500/10 px-5 py-2.5 text-xs text-indigo-200"
+          class="status-bar hidden shrink-0 items-center gap-2 px-4 py-2 sm:px-6"
+          role="status"
+          aria-live="polite"
         >
-          <span class="relative flex h-2 w-2">
-            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-70"></span>
-            <span class="relative inline-flex h-2 w-2 rounded-full bg-indigo-400"></span>
-          </span>
-          <span id="statusText" class="animate-pulse tracking-wide">正在处理…</span>
+          <span class="status-square"></span>
+          <span id="statusText">正在处理…</span>
         </div>
 
-        <!-- 聊天记录 -->
-        <div
-          id="messages"
-          class="scrollbar-thin flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6"
-          aria-live="polite"
-        ></div>
+        <!-- 卷宗正文 -->
+        <div class="relative min-h-0 flex-1">
+          <div id="emptyState" class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6">
+            <div class="pointer-events-auto empty-dossier">
+              <div class="empty-rule"></div>
+              <p class="mono-label">§ 卷宗调阅</p>
+              <h2 id="emptyTitle" class="empty-title mt-2">卷宗目录为空</h2>
+              <p id="emptyHint" class="empty-hint">选择部门后输入问题，答案将标注引用出处。</p>
+              <button
+                type="button"
+                data-suggestion="总结已上传的文档"
+                class="empty-entry"
+              >调阅本部门卷宗 →</button>
+            </div>
+          </div>
+          <div
+            id="messages"
+            class="scrollbar-thin h-full space-y-6 overflow-y-auto px-4 py-8 sm:px-8"
+            aria-live="polite"
+          ></div>
+        </div>
 
         <!-- 输入区 -->
-        <div class="shrink-0 border-t border-slate-700/70 bg-slate-900/70 p-4 sm:px-6">
-          <div class="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800/60 px-3 py-2 transition focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/30">
-            <span class="select-none text-indigo-400">&gt;</span>
-            <input
+        <div class="composer shrink-0 px-4 py-4 sm:px-6">
+          <div class="composer-inner">
+            <textarea
               id="questionInput"
-              type="text"
+              rows="1"
               autocomplete="off"
               maxlength="4000"
-              placeholder="输入问题，Enter 发送…"
-              class="min-w-0 flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
-            >
+              enterkeyhint="send"
+              aria-label="输入问题"
+              placeholder="输入问题，Enter 发送，Shift + Enter 换行…"
+            ></textarea>
             <button
               id="sendBtn"
               type="button"
-              class="flex shrink-0 items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              class="btn btn-primary mb-1 shrink-0"
             >
               <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M6 12 3.269 3.125A59.769 59.769 0 0 1 21.485 12 59.768 59.768 0 0 1 3.27 20.875L5.999 12Zm0 0h7.5" />
@@ -181,7 +1591,7 @@
               <span id="sendLabel">发送</span>
             </button>
           </div>
-          <p class="mt-2 text-[10px] text-slate-600">
+          <p class="composer-hint mx-auto mt-2 max-w-3xl font-mono text-xs text-archive">
             同一会话共享 thread_id；切换部门会自动开启新会话。
           </p>
         </div>
@@ -189,12 +1599,356 @@
     </div>
   </div>
 
+  <!-- 文档管理面板 -->
+  <div
+    id="docsModal"
+    class="overlay fixed inset-0 z-40 hidden items-center justify-center p-4 sm:p-6"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="docsTitle"
+    aria-hidden="true"
+  >
+    <div class="modal-sheet flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden">
+      <div class="modal-head flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+        <div class="flex flex-wrap items-baseline gap-3">
+          <span class="mono-label">§ 档案目录</span>
+          <h2 class="font-serif text-[17px] font-semibold text-ink" id="docsTitle">文档管理</h2>
+          <span id="docsCount" class="mono-label">-- 份</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            id="docsRefreshBtn"
+            type="button"
+            class="btn btn-quiet btn-small"
+          >
+            刷新
+          </button>
+          <button
+            id="docsCloseBtn"
+            type="button"
+            class="btn btn-quiet btn-small"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+
+      <div id="docsError" class="note-error hidden shrink-0 px-4 py-2 sm:px-5" role="alert"></div>
+
+      <div class="scrollbar-thin min-h-0 flex-1 overflow-auto">
+        <table class="ledger min-w-[760px] text-left" aria-label="文档目录">
+          <thead>
+            <tr>
+              <th>文档</th>
+              <th>所属部门</th>
+              <th class="text-right">分块</th>
+              <th>版本哈希</th>
+              <th>入库时间</th>
+              <th class="text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="docsTableBody"></tbody>
+        </table>
+      </div>
+
+      <div class="modal-foot shrink-0 px-4 py-3 sm:px-5">
+        仅列出 is_active=True 的当前有效版本。修改部门只迁移当前有效分块，历史版本仍保留在原部门用于审计。
+      </div>
+    </div>
+  </div>
+
+  <!-- 用户管理面板（仅管理员） -->
+  <div
+    id="usersModal"
+    class="overlay fixed inset-0 z-40 hidden items-center justify-center p-4 sm:p-6"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="usersTitle"
+    aria-hidden="true"
+  >
+    <div class="modal-sheet flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden">
+      <div class="modal-head flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+        <div class="flex flex-wrap items-baseline gap-3">
+          <span class="mono-label">§ 用户名录</span>
+          <h2 class="font-serif text-[17px] font-semibold text-ink" id="usersTitle">用户管理</h2>
+          <span id="usersCount" class="mono-label">-- 个账号</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            id="usersRefreshBtn"
+            type="button"
+            class="btn btn-quiet btn-small"
+          >
+            刷新
+          </button>
+          <button
+            id="usersCloseBtn"
+            type="button"
+            class="btn btn-quiet btn-small"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+
+      <div id="usersError" class="note-error hidden shrink-0 px-4 py-2 sm:px-5" role="alert"></div>
+
+      <div class="shrink-0 border-b border-rule px-4 py-4 sm:px-5">
+        <div class="section-head">
+          <span class="mono-label">§ 新增账号</span>
+          <h3 class="section-title">添加员工账号</h3>
+        </div>
+        <form id="addUserForm" class="grid gap-2 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto]" novalidate>
+          <input
+            id="newUsername"
+            type="text"
+            maxlength="64"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="用户名"
+            placeholder="用户名，如 finance_user"
+            class="field text-sm"
+          >
+          <input
+            id="newPassword"
+            type="password"
+            maxlength="128"
+            autocomplete="new-password"
+            aria-label="密码"
+            placeholder="密码，至少 8 位"
+            class="field text-sm"
+          >
+          <input
+            id="newDeptId"
+            type="text"
+            list="usersDeptList"
+            maxlength="128"
+            autocomplete="off"
+            aria-label="所属部门"
+            placeholder="所属部门，如 hr_dept"
+            class="field font-mono text-sm"
+          >
+          <datalist id="usersDeptList"></datalist>
+          <button
+            id="addUserBtn"
+            type="submit"
+            class="btn btn-primary"
+          >
+            添加
+          </button>
+        </form>
+        <p id="addUserError" class="note-error mt-2 hidden" role="alert"></p>
+      </div>
+
+      <div class="scrollbar-thin min-h-0 flex-1 overflow-auto">
+        <table class="ledger min-w-[680px] text-left" aria-label="用户名录">
+          <thead>
+            <tr>
+              <th>用户名</th>
+              <th>角色</th>
+              <th>所属部门</th>
+              <th>创建时间</th>
+              <th class="text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="usersTableBody"></tbody>
+        </table>
+      </div>
+
+      <div class="modal-foot shrink-0 px-4 py-3 sm:px-5">
+        员工登录后只能访问绑定部门。删除账号会立即失效；内置账号与管理员不可删除。
+      </div>
+    </div>
+  </div>
+
+  <!-- 修改文档所属部门 -->
+  <div
+    id="moveModal"
+    class="overlay fixed inset-0 z-50 hidden items-center justify-center p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="moveTitle"
+    aria-hidden="true"
+  >
+    <div class="modal-sheet w-full max-w-md p-5">
+      <div class="section-head">
+        <span class="mono-label">§ 卷宗迁移</span>
+        <h3 class="section-title" id="moveTitle">修改文档所属部门</h3>
+      </div>
+      <div class="space-y-1 font-mono text-xs leading-relaxed text-archive">
+        <p>文档：<span id="moveDocId" class="break-all text-ink"></span></p>
+        <p>当前部门：<span id="moveCurrentDept" class="font-medium text-seal-text"></span></p>
+      </div>
+      <label for="moveDeptInput" class="mt-4 block text-xs font-medium text-ink-soft">
+        目标部门
+        <input
+          id="moveDeptInput"
+          type="text"
+          list="moveDeptList"
+          maxlength="128"
+          autocomplete="off"
+          placeholder="选择已有部门，或输入新的 dept_id"
+          class="field mt-2 font-mono text-xs"
+        >
+        <datalist id="moveDeptList"></datalist>
+      </label>
+      <p id="moveError" class="note-error mt-2 hidden" role="alert"></p>
+      <div class="mt-5 flex justify-end gap-2">
+        <button
+          id="moveCancelBtn"
+          type="button"
+          class="btn btn-quiet"
+        >
+          取消
+        </button>
+        <button
+          id="moveConfirmBtn"
+          type="button"
+          class="btn btn-seal"
+        >
+          确认迁移
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 通用二次确认框 -->
+  <div
+    id="confirmModal"
+    class="overlay fixed inset-0 z-[60] hidden items-center justify-center p-4"
+    role="alertdialog"
+    aria-modal="true"
+    aria-labelledby="confirmTitle"
+    aria-hidden="true"
+  >
+    <div class="modal-sheet w-full max-w-md p-5">
+      <p class="mono-label">§ 操作确认</p>
+      <h3 id="confirmTitle" class="mt-1 font-serif text-[17px] font-semibold text-ink">确认操作</h3>
+      <p id="confirmMessage" class="mt-3 text-sm leading-relaxed text-ink-soft"></p>
+      <p id="confirmHint" class="mt-3 hidden break-all border-l border-rule-strong pl-3 font-mono text-xs leading-relaxed text-archive"></p>
+      <div class="mt-5 flex justify-end gap-2">
+        <button
+          id="confirmCancelBtn"
+          type="button"
+          class="btn btn-quiet"
+        >
+          取消
+        </button>
+        <button
+          id="confirmOkBtn"
+          type="button"
+          class="btn btn-seal"
+        >
+          确认
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 登录框：未登录或 Token 失效时显示 -->
+  <div
+    id="loginModal"
+    class="overlay fixed inset-0 z-[80] hidden items-center justify-center p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="loginTitle"
+    aria-hidden="true"
+  >
+    <div class="login-sheet w-full max-w-sm overflow-hidden">
+      <div class="border-b border-rule-strong px-6 py-6">
+        <p class="mono-label">§ 身份核验 · 卷宗调阅</p>
+        <div class="mt-3 flex items-center gap-3">
+          <div class="stamp" aria-hidden="true">阅</div>
+          <div class="min-w-0">
+            <h2 id="loginTitle" class="font-serif text-[18px] font-semibold text-ink">登录企业知识库</h2>
+            <p class="mt-1 text-xs text-archive">使用账号密码登录后继续</p>
+          </div>
+        </div>
+      </div>
+
+      <form id="loginForm" class="space-y-4 px-6 py-6" novalidate>
+        <label for="loginUsername" class="block text-xs font-medium text-ink-soft">
+          用户名
+          <input
+            id="loginUsername"
+            name="username"
+            type="text"
+            maxlength="128"
+            autocomplete="username"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder="admin_user"
+            class="field mt-1.5"
+          >
+        </label>
+        <label for="loginPassword" class="block text-xs font-medium text-ink-soft">
+          密码
+          <input
+            id="loginPassword"
+            name="password"
+            type="password"
+            maxlength="256"
+            autocomplete="current-password"
+            placeholder="请输入密码"
+            class="field mt-1.5"
+          >
+        </label>
+        <p
+          id="loginError"
+          class="note-error hidden"
+          role="alert"
+        ></p>
+        <button
+          id="loginSubmit"
+          type="submit"
+          class="btn btn-primary w-full"
+        >
+          登录
+        </button>
+      </form>
+
+      <div class="border-t border-rule px-6 py-4">
+        <p class="text-xs leading-relaxed text-archive">
+          管理员可管理文档并切换部门；员工仅能访问本人所属部门。
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 启动时校验本地登录状态，避免未授权内容闪现 -->
+  <div
+    id="authLoading"
+    class="auth-loading flex items-center justify-center"
+    role="status"
+    aria-live="polite"
+    aria-hidden="false"
+  >
+    <div class="flex items-center gap-3 font-mono text-xs text-archive">
+      <span class="auth-spinner"></span>
+      <span>正在验证登录状态…</span>
+    </div>
+  </div>
+
+  <div
+    id="toast"
+    class="toast hidden"
+    role="status"
+    aria-live="polite"
+    aria-atomic="true"
+  ></div>
+
   <script>
     (function () {
       "use strict";
 
+      const appShell = document.getElementById("appShell");
       const deptSelect = document.getElementById("deptSelect");
+      const deptSelectLabel = document.getElementById("deptSelectLabel");
       const deptLabel = document.getElementById("deptLabel");
+      const deptHint = document.getElementById("deptHint");
+      const deptListError = document.getElementById("deptListError");
+      const deptRetryBtn = document.getElementById("deptRetryBtn");
+      const uploadSection = document.getElementById("uploadSection");
       const dropZone = document.getElementById("dropZone");
       const fileInput = document.getElementById("fileInput");
       const uploadTitle = document.getElementById("uploadTitle");
@@ -202,6 +1956,9 @@
       const statusBar = document.getElementById("statusBar");
       const statusText = document.getElementById("statusText");
       const messagesEl = document.getElementById("messages");
+      const emptyState = document.getElementById("emptyState");
+      const emptyTitle = document.getElementById("emptyTitle");
+      const emptyHint = document.getElementById("emptyHint");
       const questionInput = document.getElementById("questionInput");
       const sendBtn = document.getElementById("sendBtn");
       const sendLabel = document.getElementById("sendLabel");
@@ -213,9 +1970,461 @@
       const customDeptConfirm = document.getElementById("customDeptConfirm");
       const customDeptCancel = document.getElementById("customDeptCancel");
 
+      // 登录与用户信息
+      const loginModal = document.getElementById("loginModal");
+      const loginForm = document.getElementById("loginForm");
+      const loginUsername = document.getElementById("loginUsername");
+      const loginPassword = document.getElementById("loginPassword");
+      const loginError = document.getElementById("loginError");
+      const loginSubmit = document.getElementById("loginSubmit");
+      const authLoading = document.getElementById("authLoading");
+      const userBadge = document.getElementById("userBadge");
+      const userAvatar = document.getElementById("userAvatar");
+      const userName = document.getElementById("userName");
+      const userRole = document.getElementById("userRole");
+      const logoutBtn = document.getElementById("logoutBtn");
+
+      // 主题切换
+      const themeToggle = document.getElementById("themeToggle");
+      const rootElement = document.documentElement;
+
+      // 文档管理
+      const docsBtn = document.getElementById("docsBtn");
+      const docsModal = document.getElementById("docsModal");
+      const docsCloseBtn = document.getElementById("docsCloseBtn");
+      const docsRefreshBtn = document.getElementById("docsRefreshBtn");
+      const docsCount = document.getElementById("docsCount");
+      const docsError = document.getElementById("docsError");
+      const docsTableBody = document.getElementById("docsTableBody");
+
+      // 用户管理（仅管理员）
+      const usersBtn = document.getElementById("usersBtn");
+      const usersModal = document.getElementById("usersModal");
+      const usersCloseBtn = document.getElementById("usersCloseBtn");
+      const usersRefreshBtn = document.getElementById("usersRefreshBtn");
+      const usersCount = document.getElementById("usersCount");
+      const usersError = document.getElementById("usersError");
+      const usersTableBody = document.getElementById("usersTableBody");
+      const addUserForm = document.getElementById("addUserForm");
+      const newUsername = document.getElementById("newUsername");
+      const newPassword = document.getElementById("newPassword");
+      const newDeptId = document.getElementById("newDeptId");
+      const usersDeptList = document.getElementById("usersDeptList");
+      const addUserBtn = document.getElementById("addUserBtn");
+      const addUserError = document.getElementById("addUserError");
+
+      // 修改文档部门
+      const moveModal = document.getElementById("moveModal");
+      const moveDocId = document.getElementById("moveDocId");
+      const moveCurrentDept = document.getElementById("moveCurrentDept");
+      const moveDeptInput = document.getElementById("moveDeptInput");
+      const moveDeptList = document.getElementById("moveDeptList");
+      const moveError = document.getElementById("moveError");
+      const moveCancelBtn = document.getElementById("moveCancelBtn");
+      const moveConfirmBtn = document.getElementById("moveConfirmBtn");
+
+      // 二次确认框
+      const confirmModal = document.getElementById("confirmModal");
+      const confirmTitle = document.getElementById("confirmTitle");
+      const confirmMessage = document.getElementById("confirmMessage");
+      const confirmHint = document.getElementById("confirmHint");
+      const confirmCancelBtn = document.getElementById("confirmCancelBtn");
+      const confirmOkBtn = document.getElementById("confirmOkBtn");
+      const toast = document.getElementById("toast");
+
+      // 登录态：Token、角色和部门保存到 localStorage；
+      // 页面刷新后先向后端校验，失效则回到登录框。
+      const AUTH_TOKEN_KEY = "rag.auth.token";
+      const AUTH_USER_KEY = "rag.auth.user";
+
+      const authState = { token: null, user: null };
+      let chatController = null;
+
       let currentThreadId = "session-" + Date.now();
       let busy = false;
       let uploading = false;
+      let confirmingUpload = false;
+      let confirmResolve = null;
+      let docsLoading = false;
+      let docsCache = [];
+      let moveTarget = null;
+      let moveSubmitting = false;
+      let deletingDocument = false;
+      let toastTimer = null;
+
+      // 用户管理面板状态
+      let usersLoading = false;
+      let usersCache = [];
+      let addUserSubmitting = false;
+      let deletingUser = false;
+
+      // 本次会话里手动新建、服务端可能还没有数据的部门；刷新列表时必须保留
+      const localDepartments = new Set();
+      let deptRefreshFailed = false;
+
+      // -----------------------------------------------------------------
+      // 主题切换
+      // -----------------------------------------------------------------
+      function syncThemeButton() {
+        const isDark = rootElement.classList.contains("dark");
+        themeToggle.setAttribute("aria-pressed", isDark ? "true" : "false");
+        themeToggle.title = isDark ? "切换到浅色模式" : "切换到深色模式";
+      }
+
+      themeToggle.addEventListener("click", function () {
+        const isDark = rootElement.classList.toggle("dark");
+        try {
+          localStorage.setItem("theme", isDark ? "dark" : "light");
+        } catch (err) {
+          // 隐私模式下无法持久化，仅本次会话生效
+        }
+        syncThemeButton();
+      });
+
+      syncThemeButton();
+
+      // -----------------------------------------------------------------
+      // 登录鉴权
+      // -----------------------------------------------------------------
+      function isAdminUser() {
+        return !!(authState.user && authState.user.role === "admin");
+      }
+
+      function decodeJwtClaims(token) {
+        // 只用于读取 exp / role / dept_id；签名与有效期最终仍由后端校验
+        try {
+          const segment = String(token || "").split(".")[1];
+          if (!segment) return null;
+          let base64 = segment.replace(/-/g, "+").replace(/_/g, "/");
+          while (base64.length % 4) base64 += "=";
+          const bytes = Uint8Array.from(atob(base64), function (ch) {
+            return ch.charCodeAt(0);
+          });
+          return JSON.parse(new TextDecoder("utf-8").decode(bytes));
+        } catch (err) {
+          return null;
+        }
+      }
+
+      function loadStoredAuth() {
+        try {
+          const token = localStorage.getItem(AUTH_TOKEN_KEY);
+          const rawUser = localStorage.getItem(AUTH_USER_KEY);
+          if (!token || !rawUser) return null;
+
+          const stored = JSON.parse(rawUser);
+          const claims = decodeJwtClaims(token);
+          if (!claims || typeof claims.exp !== "number" ||
+              claims.exp * 1000 <= Date.now()) {
+            localStorage.removeItem(AUTH_TOKEN_KEY);
+            localStorage.removeItem(AUTH_USER_KEY);
+            return null;
+          }
+
+          const role = claims.role === "admin" || claims.role === "employee"
+            ? claims.role
+            : (stored && stored.role);
+          if (role !== "admin" && role !== "employee") return null;
+
+          const deptId = role === "employee"
+            ? String(claims.dept_id || (stored && stored.dept_id) || "").trim().toLowerCase()
+            : null;
+          if (role === "employee" && !deptId) return null;
+
+          return {
+            token: token,
+            user: {
+              username: String((stored && stored.username) || claims.sub || "用户"),
+              role: role,
+              dept_id: deptId
+            }
+          };
+        } catch (err) {
+          return null;
+        }
+      }
+
+      function saveAuth(token, user) {
+        authState.token = token;
+        authState.user = user;
+        try {
+          localStorage.setItem(AUTH_TOKEN_KEY, token);
+          localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+        } catch (err) {
+          // 隐私模式下无法持久化，本次会话内仍然可用
+        }
+      }
+
+      function clearAuth() {
+        authState.token = null;
+        authState.user = null;
+        try {
+          localStorage.removeItem(AUTH_TOKEN_KEY);
+          localStorage.removeItem(AUTH_USER_KEY);
+        } catch (err) {
+          // ignore
+        }
+      }
+
+      class AuthExpiredError extends Error {
+        constructor(message) {
+          super(message || "登录已过期");
+          this.name = "AuthExpiredError";
+        }
+      }
+
+      function isAuthError(err) {
+        return !!err && err.name === "AuthExpiredError";
+      }
+
+      async function authFetch(input, init) {
+        const options = Object.assign({}, init || {});
+        const headers = new Headers(options.headers || {});
+        if (authState.token) {
+          headers.set("Authorization", "Bearer " + authState.token);
+        }
+        options.headers = headers;
+
+        const response = await fetch(input, options);
+        if (response.status === 401) {
+          let detail = "";
+          try {
+            const data = await response.clone().json();
+            detail = formatDetail(data.detail);
+          } catch (err) {
+            // 401 响应体不是 JSON 时使用默认提示
+          }
+          handleAuthExpired(detail || "登录已过期，请重新登录");
+          throw new AuthExpiredError(detail || "登录已过期");
+        }
+        return response;
+      }
+
+      function showLoginError(message) {
+        loginError.textContent = message || "";
+        loginError.classList.toggle("hidden", !message);
+      }
+
+      function setLoginBusy(value) {
+        loginSubmit.disabled = value;
+        loginUsername.disabled = value;
+        loginPassword.disabled = value;
+        loginSubmit.textContent = value ? "登录中…" : "登录";
+      }
+
+      function hideAuthLoading() {
+        authLoading.classList.add("hidden");
+        authLoading.classList.remove("flex");
+        authLoading.setAttribute("aria-hidden", "true");
+      }
+
+      function applyUserBadge(user) {
+        userBadge.classList.remove("hidden");
+        userBadge.classList.add("flex");
+        userName.textContent = user.username || "未命名用户";
+        userRole.textContent = user.role === "admin"
+          ? "管理员 · 可切换部门"
+          : "员工 · " + (user.dept_id || "未分配部门");
+        userAvatar.textContent = (user.username || "?").slice(0, 1).toUpperCase();
+      }
+
+      function applyRoleUi(user) {
+        const admin = user.role === "admin";
+
+        docsBtn.classList.toggle("hidden", !admin);
+        usersBtn.classList.toggle("hidden", !admin);
+        uploadSection.classList.toggle("hidden", !admin);
+        uploadResult.classList.toggle("hidden", !admin);
+        newDeptBtn.classList.toggle("hidden", !admin);
+        deptSelect.classList.toggle("hidden", !admin);
+        deptSelectLabel.classList.toggle("hidden", !admin);
+
+        if (admin) {
+          deptSelect.disabled = false;
+          deptHint.textContent = "上传与问答都会写入该部门，切换部门会开启新会话。";
+          emptyTitle.textContent = "卷宗目录为空";
+          emptyHint.textContent = "选择部门后输入问题，答案将标注引用出处。";
+          return;
+        }
+
+        // 员工：部门由 Token 决定，前端只展示不可编辑的当前部门
+        const deptId = user.dept_id || "";
+        const option = document.createElement("option");
+        option.value = deptId;
+        option.textContent = deptId;
+        deptSelect.replaceChildren(option);
+        deptSelect.value = deptId;
+        deptSelect.disabled = true;
+        deptLabel.textContent = deptId || "未分配部门";
+        deptHint.textContent = "账号已绑定该部门，问答只会检索本部门资料。";
+        emptyTitle.textContent = "卷宗目录为空";
+        emptyHint.textContent = "当前部门：" + (deptId || "未分配部门") + "。输入问题即可调阅本部门卷宗。";
+        hideCustomDept();
+        showDeptListError(false);
+      }
+
+      function enterApp(user) {
+        if (user.role === "employee" && !user.dept_id) {
+          showLogin("账号未绑定部门，请联系管理员");
+          return;
+        }
+
+        hideModal(loginModal);
+        appShell.inert = false;
+        appShell.setAttribute("aria-hidden", "false");
+
+        applyUserBadge(user);
+        applyRoleUi(user);
+        resetSessionForDept(user.role === "admin" ? deptSelect.value : user.dept_id);
+        updateControls();
+
+        if (user.role === "admin") {
+          refreshDepartments({ selected: deptSelect.value });
+        }
+      }
+
+      function showLogin(message) {
+        clearAuth();
+        abortCurrentChat();
+        closeDocsModal();
+        hideModal(usersModal);
+        hideModal(moveModal);
+        moveTarget = null;
+        settleConfirm(false);
+        hideStatus();
+        setBusy(false);
+        setUploading(false);
+
+        messagesEl.replaceChildren();
+        updateEmptyState();
+        userBadge.classList.add("hidden");
+        userBadge.classList.remove("flex");
+        appShell.inert = true;
+        appShell.setAttribute("aria-hidden", "true");
+        setLoginBusy(false);
+        showLoginError(message || "");
+        loginPassword.value = "";
+        showModal(loginModal);
+        hideAuthLoading();
+        window.setTimeout(function () {
+          loginUsername.focus();
+        }, 0);
+      }
+
+      function handleAuthExpired(message) {
+        // 多个并发请求可能同时收到 401，只处理第一次
+        if (!authState.token && !loginModal.classList.contains("hidden")) return;
+        showLogin(message || "登录已过期，请重新登录");
+      }
+
+      function abortCurrentChat() {
+        if (chatController) {
+          try {
+            chatController.abort();
+          } catch (err) {
+            // ignore
+          }
+          chatController = null;
+        }
+      }
+
+      async function submitLogin(event) {
+        if (event) event.preventDefault();
+        if (loginSubmit.disabled) return;
+
+        const username = loginUsername.value.trim();
+        const password = loginPassword.value;
+        if (!username || !password) {
+          showLoginError("请输入用户名和密码");
+          (username ? loginPassword : loginUsername).focus();
+          return;
+        }
+
+        setLoginBusy(true);
+        showLoginError("");
+        try {
+          const body = new URLSearchParams();
+          body.set("username", username);
+          body.set("password", password);
+
+          const response = await fetch("/api/auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: body.toString()
+          });
+          const data = await response.json().catch(function () { return {}; });
+
+          if (!response.ok) {
+            throw new Error(formatDetail(data.detail) || "HTTP " + response.status);
+          }
+          if (!data.access_token) {
+            throw new Error("服务端未返回访问令牌");
+          }
+          if (data.role !== "admin" && data.role !== "employee") {
+            throw new Error("服务端返回的角色不合法");
+          }
+
+          const deptId = data.role === "employee"
+            ? String(data.dept_id || "").trim().toLowerCase()
+            : null;
+          if (data.role === "employee" && !deptId) {
+            throw new Error("账号未绑定部门，请联系管理员");
+          }
+
+          const user = {
+            username: data.username || username,
+            role: data.role,
+            dept_id: deptId
+          };
+          saveAuth(data.access_token, user);
+          loginPassword.value = "";
+          enterApp(user);
+          showToast("登录成功，欢迎 " + user.username, "success");
+        } catch (err) {
+          showLoginError(err.message || "登录失败，请稍后重试");
+          window.setTimeout(function () {
+            if (loginPassword.value) loginPassword.select();
+          }, 0);
+        } finally {
+          setLoginBusy(false);
+        }
+      }
+
+      function logout() {
+        abortCurrentChat();
+        clearAuth();
+        // 按需求退出后直接刷新页面，确保聊天记录与角色相关 UI 全部重置
+        window.location.reload();
+      }
+
+      async function bootstrapAuth() {
+        const stored = loadStoredAuth();
+        if (!stored) {
+          showLogin("");
+          return;
+        }
+
+        authState.token = stored.token;
+        authState.user = stored.user;
+        try {
+          const response = await authFetch("/api/auth/me", { cache: "no-store" });
+          if (!response.ok) throw new Error(await readErrorDetail(response));
+          const user = await response.json();
+          saveAuth(stored.token, user);
+          hideAuthLoading();
+          enterApp(user);
+        } catch (err) {
+          hideAuthLoading();
+          if (isAuthError(err)) return; // authFetch 已经弹出登录框
+          // 网络异常时允许先进入界面，后续接口会再次校验 Token
+          if (stored.user) {
+            enterApp(stored.user);
+            showToast("无法验证登录状态：" + (err.message || String(err)), "error");
+          } else {
+            showLogin("无法验证登录状态：" + (err.message || String(err)));
+          }
+        }
+      }
 
       // -----------------------------------------------------------------
       // 通用 UI 工具
@@ -226,37 +2435,493 @@
         });
       }
 
+      function updateEmptyState() {
+        // 聊天区没有任何消息时才显示空态，避免和欢迎语重复
+        emptyState.classList.toggle("hidden", messagesEl.children.length > 0);
+      }
+
+      function autoResizeQuestionInput() {
+        // 多行输入随内容增高，最多 144px，超出后内部滚动
+        questionInput.style.height = "auto";
+        questionInput.style.height = Math.min(questionInput.scrollHeight, 144) + "px";
+      }
+
+      // 推荐问题只填入输入框，由用户确认后再发送
+      emptyState.addEventListener("click", function (event) {
+        const chip = event.target.closest("[data-suggestion]");
+        if (!chip) return;
+        questionInput.value = chip.dataset.suggestion || "";
+        autoResizeQuestionInput();
+        questionInput.focus();
+        const end = questionInput.value.length;
+        if (questionInput.setSelectionRange) {
+          questionInput.setSelectionRange(end, end);
+        }
+      });
+
+      function showModal(element) {
+        element.classList.remove("hidden");
+        element.classList.add("flex");
+        element.setAttribute("aria-hidden", "false");
+      }
+
+      function hideModal(element) {
+        element.classList.add("hidden");
+        element.classList.remove("flex");
+        element.setAttribute("aria-hidden", "true");
+      }
+
+      function formatBytes(bytes) {
+        if (!Number.isFinite(bytes) || bytes < 0) return "未知大小";
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+        return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+      }
+
+      function formatTimestamp(value) {
+        if (!value) return "未知";
+        const date = new Date(value);
+        return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+      }
+
+      function showToast(message, kind) {
+        toast.textContent = message;
+        toast.className = "toast " + (kind === "error" ? "is-error" : "is-success");
+        toast.classList.remove("hidden");
+
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () {
+          toast.classList.add("hidden");
+        }, 3200);
+      }
+
+      function showConfirm(options) {
+        // 同一时间只允许一个确认框；重复打开时先把前一个按“取消”结束
+        if (confirmResolve) settleConfirm(false);
+
+        return new Promise(function (resolve) {
+          confirmResolve = resolve;
+          confirmTitle.textContent = options.title || "确认操作";
+          confirmMessage.textContent = options.message || "";
+          confirmHint.textContent = options.hint || "";
+          confirmHint.classList.toggle("hidden", !options.hint);
+          confirmOkBtn.textContent = options.confirmText || "确认";
+          confirmOkBtn.className = "btn btn-seal";
+          showModal(confirmModal);
+          confirmOkBtn.focus();
+        });
+      }
+
+      function settleConfirm(value) {
+        if (!confirmResolve) return;
+        const resolve = confirmResolve;
+        confirmResolve = null;
+        hideModal(confirmModal);
+        resolve(value);
+      }
+
+      // -----------------------------------------------------------------
+      // 轻量 Markdown 渲染：只覆盖模型实际会输出的语法
+      // -----------------------------------------------------------------
+      const MD_HEADING_CLASS = "md-h";
+      const MD_PARAGRAPH_CLASS = "md-p";
+      const MD_LIST_CLASS = "md-ul";
+      const MD_ORDERED_LIST_CLASS = "md-ol";
+      const MD_QUOTE_CLASS = "md-quote";
+      const MD_CODE_CLASS = "md-code";
+      const MD_INLINE_PATTERN = /(\*\*[^*\n]+\*\*)|(`[^`\n]+`)|(《[^》\n]+》)|(\[\d{1,3}\])/g;
+      // U+2060 word joiner：贴在角标前，禁止角标与前面的标点之间断行
+      const WORD_JOINER = String.fromCharCode(0x2060);
+      // 中日韩文字与全角标点：软换行时不再补空格
+      function isWideChar(ch) {
+        if (!ch) return false;
+        const code = ch.charCodeAt(0);
+        return (code >= 0x3000 && code <= 0x303f) ||
+          (code >= 0x4e00 && code <= 0x9fff) ||
+          (code >= 0xff00 && code <= 0xffef);
+      }
+
+      function appendInline(parent, text) {
+        // 行内语法：**加粗**、`代码`、《文档名》、[1] 引用角标；全部用 DOM 节点拼接，不经过 innerHTML
+        let cursor = 0;
+        let match;
+        MD_INLINE_PATTERN.lastIndex = 0;
+
+        while ((match = MD_INLINE_PATTERN.exec(text)) !== null) {
+          if (match.index > cursor) {
+            parent.appendChild(document.createTextNode(text.slice(cursor, match.index)));
+          }
+
+          const token = match[0];
+          if (token.startsWith("**")) {
+            const strong = document.createElement("strong");
+            strong.className = "md-strong";
+            strong.textContent = token.slice(2, -2);
+            parent.appendChild(strong);
+          } else if (token.startsWith("`")) {
+            const code = document.createElement("code");
+            code.className = "md-code-inline";
+            code.textContent = token.slice(1, -1);
+            parent.appendChild(code);
+          } else if (token.startsWith("《")) {
+            const docLink = document.createElement("span");
+            docLink.className = "doc-link";
+            docLink.dataset.docName = token.slice(1, -1);
+            docLink.setAttribute("role", "link");
+            docLink.setAttribute("tabindex", "0");
+            docLink.textContent = token;
+            parent.appendChild(docLink);
+          } else {
+            const number = token.slice(1, -1);
+            // 去掉角标前的空格，并用 word joiner 粘住前一个字符，
+            // 保证角标紧贴标点、不会被挤到下一行开头
+            const previous = parent.lastChild;
+            if (previous && previous.nodeType === 3) {
+              previous.textContent = previous.textContent.replace(/\s+$/, "");
+            }
+            if (parent.textContent.length > 0) {
+              parent.appendChild(document.createTextNode(WORD_JOINER));
+            }
+
+            const sup = document.createElement("sup");
+            sup.className = "citation";
+            sup.dataset.citation = number;
+            sup.setAttribute("role", "button");
+            sup.setAttribute("tabindex", "0");
+            sup.textContent = "[" + number + "]";
+            parent.appendChild(sup);
+          }
+
+          cursor = match.index + token.length;
+        }
+
+        if (cursor < text.length) {
+          parent.appendChild(document.createTextNode(text.slice(cursor)));
+        }
+      }
+
+      function joinSoftLines(lines) {
+        // 软换行合并：中文之间不补空格，英文之间补一个空格
+        let output = "";
+        lines.forEach(function (line) {
+          if (!output) {
+            output = line;
+            return;
+          }
+          const lastChar = output.slice(-1);
+          const firstChar = line.charAt(0);
+          output += (isWideChar(lastChar) || isWideChar(firstChar)) ? line : " " + line;
+        });
+        return output;
+      }
+
+      function isMarkdownBlockStart(line) {
+        return /^\s*#{1,6}\s+/.test(line) ||
+          /^\s*[-*•]\s+/.test(line) ||
+          /^\s*\d+[.)、]\s+/.test(line) ||
+          /^\s*\[\d{1,3}\]/.test(line) ||
+          /^\s*>\s?/.test(line) ||
+          /^\s*```/.test(line);
+      }
+
+      function renderMarkdown(container, text) {
+        container.textContent = "";
+        const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+        let currentList = null;
+        let currentListTag = null;
+
+        function closeList() {
+          currentList = null;
+          currentListTag = null;
+        }
+
+        let index = 0;
+        while (index < lines.length) {
+          const line = lines[index];
+
+          if (!line.trim()) {
+            closeList();
+            index++;
+            continue;
+          }
+
+          // 代码块
+          if (/^\s*```/.test(line)) {
+            closeList();
+            const codeLines = [];
+            index++;
+            while (index < lines.length && !/^\s*```/.test(lines[index])) {
+              codeLines.push(lines[index]);
+              index++;
+            }
+            if (index < lines.length) index++;
+
+            const pre = document.createElement("pre");
+            pre.className = MD_CODE_CLASS;
+            const code = document.createElement("code");
+            code.textContent = codeLines.join("\n");
+            pre.appendChild(code);
+            container.appendChild(pre);
+            continue;
+          }
+
+          // 标题：统一渲染成 15px 加粗小标题
+          const heading = line.match(/^\s*#{1,6}\s+(.+)$/);
+          if (heading) {
+            closeList();
+            const node = document.createElement("div");
+            node.className = MD_HEADING_CLASS;
+            appendInline(node, heading[1].trim());
+            container.appendChild(node);
+            index++;
+            continue;
+          }
+
+          // 列表：无序 / 有序
+          const bullet = line.match(/^\s*[-*•]\s+(.+)$/);
+          const ordered = bullet ? null : line.match(/^\s*\d+[.)、]\s+(.+)$/);
+          if (bullet || ordered) {
+            const tag = bullet ? "ul" : "ol";
+            if (!currentList || currentListTag !== tag) {
+              closeList();
+              currentList = document.createElement(tag);
+              currentList.className = bullet ? MD_LIST_CLASS : MD_ORDERED_LIST_CLASS;
+              container.appendChild(currentList);
+              currentListTag = tag;
+            }
+            const item = document.createElement("li");
+            appendInline(item, (bullet ? bullet[1] : ordered[1]).trim());
+            currentList.appendChild(item);
+            index++;
+            continue;
+          }
+
+          // 引用
+          if (/^\s*>\s?/.test(line)) {
+            closeList();
+            const quoteLines = [];
+            while (index < lines.length) {
+              const quoted = lines[index].match(/^\s*>\s?(.*)$/);
+              if (!quoted) break;
+              quoteLines.push(quoted[1]);
+              index++;
+            }
+            const quote = document.createElement("blockquote");
+            quote.className = MD_QUOTE_CLASS;
+            appendInline(quote, joinSoftLines(quoteLines));
+            container.appendChild(quote);
+            continue;
+          }
+
+          // 普通段落：合并连续的普通行，段落间距 12px、行高 1.7
+          closeList();
+          const paragraphLines = [];
+          while (index < lines.length && lines[index].trim()) {
+            // 首行总是属于当前段落：以 [1] 开头的依据条目本身就是普通段落
+            if (paragraphLines.length && isMarkdownBlockStart(lines[index])) break;
+            paragraphLines.push(lines[index].trim());
+            index++;
+          }
+          if (!paragraphLines.length) {
+            index++;
+            continue;
+          }
+          const paragraph = document.createElement("p");
+          paragraph.className = MD_PARAGRAPH_CLASS;
+          appendInline(paragraph, joinSoftLines(paragraphLines));
+          container.appendChild(paragraph);
+        }
+
+        annotateCitations(container);
+      }
+
+      function visibleText(node) {
+        // 读取文本时剔除 word joiner，避免影响 [n] 前缀判断
+        return node.textContent.split(WORD_JOINER).join("").trim();
+      }
+
+      function flashBlock(target) {
+        target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        target.style.transition = "background-color 240ms ease";
+        target.style.backgroundColor = "rgba(194, 64, 42, 0.16)";
+        window.setTimeout(function () {
+          target.style.backgroundColor = "";
+        }, 1200);
+      }
+
+      function focusCitation(content, number) {
+        // 点击 [n] 时滚动到答案里以 [n] 开头的依据条目并短暂高亮；
+        // 依据写成一行（“依据：[1] … [2] …”）时退化为整段高亮
+        const prefix = "[" + number + "]";
+        const blocks = content.querySelectorAll("p, li, blockquote, pre, div");
+        let target = null;
+
+        for (let i = 0; i < blocks.length; i++) {
+          if (visibleText(blocks[i]).startsWith(prefix)) {
+            target = blocks[i];
+            break;
+          }
+        }
+
+        if (!target) {
+          for (let i = 0; i < blocks.length; i++) {
+            const text = visibleText(blocks[i]);
+            if (text.indexOf(prefix) >= 0 && /依据|来源/.test(text)) {
+              target = blocks[i];
+              break;
+            }
+          }
+        }
+
+        if (target) flashBlock(target);
+      }
+
+      function focusDocument(content, name) {
+        // 点击《文档名》时滚动到列出该文档的依据条目
+        const label = "《" + name + "》";
+        const blocks = content.querySelectorAll("p, li, blockquote, pre, div");
+        let target = null;
+
+        for (let i = 0; i < blocks.length; i++) {
+          const text = visibleText(blocks[i]);
+          if (text.startsWith("[") && text.indexOf(label) >= 0) {
+            target = blocks[i];
+            break;
+          }
+        }
+
+        if (!target) {
+          for (let i = 0; i < blocks.length; i++) {
+            const text = visibleText(blocks[i]);
+            if (/依据|来源/.test(text) && text.indexOf(label) >= 0) {
+              target = blocks[i];
+              break;
+            }
+          }
+        }
+
+        if (target) flashBlock(target);
+      }
+
+      function annotateCitations(container) {
+        // 为每个角标补上“来源文档”tooltip，来源取答案末尾的依据条目
+        const sups = container.querySelectorAll("sup[data-citation]");
+        if (!sups.length) return;
+
+        const blocks = container.querySelectorAll("p, li, blockquote, div");
+        const sources = Object.create(null);
+
+        for (let i = 0; i < blocks.length; i++) {
+          const text = visibleText(blocks[i]);
+          const marker = text.match(/^\[(\d{1,3})\]/);
+          if (!marker || sources[marker[1]]) continue;
+          const docName = text.match(/《([^》]+)》/);
+          sources[marker[1]] = docName
+            ? docName[1]
+            : (text.length > 60 ? text.slice(0, 60) + "…" : text);
+        }
+
+        // 依据写成一行时整段解析：[1] 《文档 A》 … [2] 《文档 B》 …
+        if (!Object.keys(sources).length) {
+          for (let i = 0; i < blocks.length; i++) {
+            const text = visibleText(blocks[i]);
+            if (!/依据|来源/.test(text)) continue;
+            sups.forEach(function (sup) {
+              const number = sup.dataset.citation;
+              if (sources[number]) return;
+              const index = text.indexOf("[" + number + "]");
+              if (index < 0) return;
+              const rest = text.slice(index + number.length + 2);
+              const docName = rest.match(/^\s*《([^》]+)》/);
+              if (docName) sources[number] = docName[1];
+            });
+          }
+        }
+
+        sups.forEach(function (sup) {
+          const number = sup.dataset.citation;
+          const source = sources[number];
+          sup.setAttribute("title", source ? "来源文档：" + source : "引用 [" + number + "]");
+        });
+      }
+
+      function scheduleAnswerRender(ai) {
+        // 流式输出时按帧合并渲染，避免每个 delta 都重建整段 DOM
+        if (ai.renderScheduled) return;
+        ai.renderScheduled = true;
+        window.requestAnimationFrame(function () {
+          ai.renderScheduled = false;
+          renderMarkdown(ai.content, ai.rawText);
+        });
+      }
+
       function addMessage(role, text) {
         const row = document.createElement("div");
-        row.className = "flex " + (role === "user" ? "justify-end" : "justify-start");
+        row.className = "msg-row " + (role === "user" ? "is-user" : "is-ai");
+
+        // 气泡与元数据纵向排列：用户侧靠右，助手侧靠左
+        const wrapper = document.createElement("div");
+        wrapper.className = "group msg-wrap";
 
         const bubble = document.createElement("div");
-        bubble.className = role === "user"
-          ? "max-w-[85%] rounded-2xl rounded-br-sm border border-blue-700/60 bg-blue-950/80 px-4 py-3 text-sm leading-relaxed text-blue-50 shadow-lg shadow-blue-950/30"
-          : "max-w-[85%] rounded-2xl rounded-bl-sm border border-slate-700 bg-slate-800 px-4 py-3 text-sm leading-relaxed text-slate-200 shadow-lg shadow-slate-950/30";
+        bubble.className = role === "user" ? "msg-bubble is-user" : "msg-bubble is-ai";
 
         const content = document.createElement("div");
-        content.className = "whitespace-pre-wrap break-words";
+        content.className = role === "user"
+          ? "msg-content whitespace-pre-wrap"
+          : "msg-content md-body";
         content.textContent = text;
 
+        if (role !== "user") {
+          const activate = function (marker) {
+            if (!marker) return;
+            if (marker.dataset.docName) {
+              focusDocument(content, marker.dataset.docName);
+            } else if (marker.dataset.citation) {
+              focusCitation(content, marker.dataset.citation);
+            }
+          };
+
+          content.addEventListener("click", function (event) {
+            activate(event.target.closest("[data-citation], [data-doc-name]"));
+          });
+          content.addEventListener("keydown", function (event) {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            const marker = event.target.closest("[data-citation], [data-doc-name]");
+            if (!marker) return;
+            event.preventDefault();
+            activate(marker);
+          });
+        }
+
         bubble.appendChild(content);
-        row.appendChild(bubble);
+        wrapper.appendChild(bubble);
+        row.appendChild(wrapper);
         messagesEl.appendChild(row);
+        updateEmptyState();
         scrollToBottom();
 
-        return { row: row, bubble: bubble, content: content };
+        return {
+          row: row,
+          wrapper: wrapper,
+          bubble: bubble,
+          content: content,
+          rawText: text,
+          renderScheduled: false
+        };
       }
 
       function addError(message) {
         const row = document.createElement("div");
-        row.className = "flex justify-start";
+        row.className = "msg-row is-ai";
 
         const box = document.createElement("div");
-        box.className = "max-w-[85%] rounded-xl border border-red-500/40 bg-red-950/30 px-4 py-3 text-sm leading-relaxed text-red-300";
+        box.className = "msg-error";
         box.textContent = "系统错误：" + message;
 
         row.appendChild(box);
         messagesEl.appendChild(row);
+        updateEmptyState();
         scrollToBottom();
       }
 
@@ -273,12 +2938,16 @@
       }
 
       function updateControls() {
-        const locked = busy || uploading;
-        deptSelect.disabled = locked;
-        newDeptBtn.disabled = locked;
+        const locked = busy || uploading || confirmingUpload;
+        const uploadLocked = uploading || confirmingUpload;
+        deptSelect.disabled = locked || !isAdminUser();
+        newDeptBtn.disabled = locked || !isAdminUser();
         customDeptInput.disabled = locked;
         customDeptConfirm.disabled = locked;
         customDeptCancel.disabled = locked;
+        fileInput.disabled = uploadLocked;
+        dropZone.classList.toggle("pointer-events-none", uploadLocked);
+        dropZone.classList.toggle("opacity-60", uploadLocked);
       }
 
       function setBusy(value) {
@@ -290,12 +2959,12 @@
       }
 
       function setUploadState(kind, text) {
-        const base = "mt-4 whitespace-pre-line rounded-lg border p-3 text-xs leading-relaxed transition";
+        const base = "upload-result";
         const styles = {
-          idle: "border-slate-700/70 bg-slate-800/40 text-slate-400",
-          uploading: "border-indigo-500/50 bg-indigo-500/10 text-indigo-200 animate-pulse",
-          success: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-          error: "border-red-500/40 bg-red-500/10 text-red-300"
+          idle: "is-idle",
+          uploading: "is-uploading",
+          success: "is-success",
+          error: "is-error"
         };
         uploadResult.className = base + " " + (styles[kind] || styles.idle);
         uploadResult.textContent = text;
@@ -304,9 +2973,7 @@
       function setUploading(value) {
         uploading = value;
         dropZone.setAttribute("aria-busy", value ? "true" : "false");
-        dropZone.classList.toggle("pointer-events-none", value);
-        dropZone.classList.toggle("opacity-60", value);
-        uploadTitle.textContent = value ? "Uploading…" : "点击或拖拽 PDF 到此处";
+        uploadTitle.textContent = value ? "正在上传…" : "点击或拖拽 PDF 至此";
         if (value) hideCustomDept();
         updateControls();
       }
@@ -338,19 +3005,22 @@
       // -----------------------------------------------------------------
       function resetSessionForDept(deptId) {
         currentThreadId = "session-" + Date.now();
-        deptLabel.textContent = deptId;
+        deptLabel.textContent = deptId || "未选择部门";
+        deptHint.textContent = isAdminUser()
+          ? "上传与问答都会写入该部门，切换部门会开启新会话。"
+          : "账号已绑定该部门，问答只会检索本部门资料。";
         messagesEl.replaceChildren();
         hideStatus();
-        addMessage("ai", "已切换到部门 " + deptId + "，并开启新会话。");
+        updateEmptyState();
       }
 
       function showCustomDept() {
-        if (busy || uploading) return;
+        if (busy || uploading || !isAdminUser()) return;
         newDeptBtn.classList.add("hidden");
         customDeptBox.classList.remove("hidden");
         customDeptBox.classList.add("flex");
         customDeptInput.value = "";
-        customDeptInput.classList.remove("border-red-500");
+        customDeptInput.classList.remove("is-invalid");
         customDeptInput.focus();
       }
 
@@ -361,13 +3031,14 @@
       }
 
       function commitCustomDept() {
-        // 去掉控制字符，避免拼进 Qdrant 点 ID 时产生歧义
+        // 去掉控制字符，避免拼进 Qdrant 点 ID 时产生歧义；部门 ID 统一小写
         const value = customDeptInput.value
           .replace(/[\u0000-\u001f\u007f]/g, "")
-          .trim();
+          .trim()
+          .toLowerCase();
 
         if (!value) {
-          customDeptInput.classList.add("border-red-500");
+          customDeptInput.classList.add("is-invalid");
           customDeptInput.focus();
           return;
         }
@@ -382,6 +3053,7 @@
           option.value = value;
           option.textContent = value;
           deptSelect.appendChild(option);
+          localDepartments.add(value);
         }
 
         deptSelect.value = value;
@@ -394,33 +3066,62 @@
         }
       }
 
+      function showDeptListError(show) {
+        deptListError.classList.toggle("hidden", !show);
+        deptListError.classList.toggle("flex", show);
+      }
+
       async function refreshDepartments(options) {
+        if (!isAdminUser()) return;
+
         const opts = options || {};
         try {
-          const response = await fetch("/api/docs/departments", { cache: "no-store" });
+          const response = await authFetch("/api/docs/departments", { cache: "no-store" });
           if (!response.ok) throw new Error(await readErrorDetail(response));
 
           const departments = await response.json();
-          if (!Array.isArray(departments) || departments.length === 0) return;
-
           const previous = deptSelect.value;
           const seen = new Set();
           const values = [];
           const fragment = document.createDocumentFragment();
 
-          departments.forEach(function (item) {
-            const value = String(item && item.dept_id ? item.dept_id : "").trim();
-            if (!value || seen.has(value)) return;
-            seen.add(value);
-            values.push(value);
-
+          const appendOption = function (value, title) {
             const option = document.createElement("option");
             option.value = value;
             option.textContent = value;
-            option.title = value + " · " + (item.count != null ? item.count : 0) + " 个分块";
+            if (title) option.title = title;
             fragment.appendChild(option);
+          };
+
+          if (Array.isArray(departments)) {
+            departments.forEach(function (item) {
+              // dept_id 统一小写，避免历史数据把同一部门拆成多项
+              const value = String(item && item.dept_id ? item.dept_id : "")
+                .trim()
+                .toLowerCase();
+              if (!value || seen.has(value)) return;
+              seen.add(value);
+              values.push(value);
+              appendOption(
+                value,
+                value + " · " + (item.count != null ? item.count : 0) + " 个分块"
+              );
+            });
+          }
+
+          // 本次会话手动新建、但还没上传文档的部门不会出现在聚合结果里。
+          // 这里把它们合并进来，避免后台刷新把用户刚选的部门悄悄丢掉。
+          localDepartments.forEach(function (value) {
+            if (!value || seen.has(value)) return;
+            seen.add(value);
+            values.push(value);
+            appendOption(value, value + " · 尚未上传文档");
           });
 
+          deptRefreshFailed = false;
+          showDeptListError(false);
+
+          // 服务端返回空列表时保留 HTML 兜底选项，不把下拉框清空
           if (!values.length) return;
           deptSelect.replaceChildren(fragment);
 
@@ -431,8 +3132,605 @@
           deptSelect.value = desired;
           deptLabel.textContent = desired;
         } catch (err) {
-          // 接口失败时保留 HTML 里的兜底选项，不阻断上传和问答
+          if (isAuthError(err)) return;
+          // 接口失败时保留现有选项，但必须让用户知道列表可能不是最新的
+          deptRefreshFailed = true;
+          showDeptListError(true);
           console.warn("部门列表加载失败：", err);
+        }
+      }
+
+      // -----------------------------------------------------------------
+      // 文档管理
+      // -----------------------------------------------------------------
+      function openDocsModal() {
+        if (!isAdminUser()) {
+          showToast("仅管理员可访问文档管理", "error");
+          return;
+        }
+        showModal(docsModal);
+        window.setTimeout(function () {
+          docsCloseBtn.focus();
+        }, 0);
+        loadDocuments();
+        // 文档列表和部门下拉框来自两个接口，打开面板时一起刷新，
+        // 避免一边已经出现新部门、另一边还是旧数据。
+        refreshDepartments({ selected: deptSelect.value });
+      }
+
+      function closeDocsModal() {
+        const wasOpen = !docsModal.classList.contains("hidden");
+        hideModal(docsModal);
+        // 登录过期时 showLogin 也会关闭弹层，但此时已无管理员身份，不抢焦点
+        if (wasOpen && isAdminUser()) {
+          docsBtn.focus();
+        }
+      }
+
+      function renderDocsMessage(message, tone) {
+        docsTableBody.replaceChildren();
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 6;
+        cell.className = "table-empty" + (tone === "error" ? " is-error" : "");
+        cell.textContent = message;
+        row.appendChild(cell);
+        docsTableBody.appendChild(row);
+      }
+
+      function renderDocuments(documents) {
+        docsTableBody.replaceChildren();
+        docsCount.textContent = documents.length + " 份";
+
+        if (!documents.length) {
+          renderDocsMessage("暂无已入库文档。请在左侧上传 PDF。", "idle");
+          return;
+        }
+
+        documents.forEach(function (doc, index) {
+          const row = document.createElement("tr");
+
+          // 文档：原始文件名 + doc_id
+          const docCell = document.createElement("td");
+          docCell.dataset.label = "文档";
+          const docName = document.createElement("div");
+          docName.className = "ledger-name";
+          docName.textContent = doc.filename || doc.doc_id;
+          const docId = document.createElement("div");
+          docId.className = "ledger-sub";
+          docId.textContent = "doc_id=" + doc.doc_id;
+          docCell.append(docName, docId);
+
+          // 部门：方括号等宽标签，不使用胶囊徽章
+          const deptCell = document.createElement("td");
+          deptCell.dataset.label = "所属部门";
+          const deptBadge = document.createElement("span");
+          deptBadge.className = "mono-label";
+          deptBadge.textContent = "[" + doc.dept_id + "]";
+          deptCell.appendChild(deptBadge);
+
+          // 分块数
+          const chunkCell = document.createElement("td");
+          chunkCell.dataset.label = "分块";
+          chunkCell.className = "ledger-num";
+          chunkCell.textContent = String(doc.chunk_count);
+
+          // 版本哈希
+          const hashCell = document.createElement("td");
+          hashCell.dataset.label = "版本哈希";
+          const hashCode = document.createElement("code");
+          const hash = doc.doc_hash || "";
+          hashCode.className = "ledger-hash";
+          hashCode.textContent = hash ? hash.slice(0, 12) + (hash.length > 12 ? "…" : "") : "-";
+          hashCell.appendChild(hashCode);
+
+          // 更新时间
+          const timeCell = document.createElement("td");
+          timeCell.dataset.label = "入库时间";
+          timeCell.className = "ledger-time";
+          timeCell.textContent = formatTimestamp(doc.indexed_at);
+
+          // 操作
+          const actionCell = document.createElement("td");
+          actionCell.dataset.label = "操作";
+          actionCell.className = "ledger-actions";
+          const actionBox = document.createElement("div");
+          actionBox.className = "ledger-actionbox";
+
+          const moveBtn = document.createElement("button");
+          moveBtn.type = "button";
+          moveBtn.dataset.action = "move";
+          moveBtn.dataset.index = String(index);
+          moveBtn.className = "btn btn-quiet btn-small";
+          moveBtn.textContent = "修改部门";
+
+          const deleteBtn = document.createElement("button");
+          deleteBtn.type = "button";
+          deleteBtn.dataset.action = "delete";
+          deleteBtn.dataset.index = String(index);
+          deleteBtn.className = "btn btn-danger-ghost btn-small";
+          deleteBtn.textContent = "删除";
+
+          actionBox.append(moveBtn, deleteBtn);
+          actionCell.appendChild(actionBox);
+
+          row.append(docCell, deptCell, chunkCell, hashCell, timeCell, actionCell);
+          docsTableBody.appendChild(row);
+        });
+      }
+
+      async function loadDocuments() {
+        if (docsLoading) return;
+        docsLoading = true;
+        docsRefreshBtn.disabled = true;
+        docsError.classList.add("hidden");
+        docsError.textContent = "";
+        renderDocsMessage("正在加载文档列表…", "idle");
+
+        try {
+          const response = await authFetch("/api/docs", { cache: "no-store" });
+          if (!response.ok) throw new Error(await readErrorDetail(response));
+
+          const documents = await response.json();
+          docsCache = Array.isArray(documents) ? documents : [];
+          renderDocuments(docsCache);
+        } catch (err) {
+          if (isAuthError(err)) return;
+          docsCache = [];
+          docsCount.textContent = "-- 份";
+          docsError.textContent = "文档列表加载失败：" + (err.message || String(err));
+          docsError.classList.remove("hidden");
+          renderDocsMessage("加载失败，请点击“刷新”重试。", "error");
+        } finally {
+          docsLoading = false;
+          docsRefreshBtn.disabled = false;
+        }
+      }
+
+      function populateMoveDeptList(excludeDept) {
+        const fragment = document.createDocumentFragment();
+        Array.from(deptSelect.options).forEach(function (option) {
+          const value = option.value.trim();
+          if (!value || value === excludeDept) return;
+          const item = document.createElement("option");
+          item.value = value;
+          fragment.appendChild(item);
+        });
+        moveDeptList.replaceChildren(fragment);
+      }
+
+      function showMoveError(message) {
+        moveError.textContent = message || "";
+        moveError.classList.toggle("hidden", !message);
+      }
+
+      function setMoveBusy(value) {
+        moveDeptInput.disabled = value;
+        moveCancelBtn.disabled = value;
+        moveConfirmBtn.disabled = value;
+        moveConfirmBtn.textContent = value ? "迁移中…" : "确认迁移";
+      }
+
+      function openMoveModal(doc) {
+        moveTarget = doc;
+        moveDocId.textContent = doc.doc_id;
+        moveCurrentDept.textContent = doc.dept_id;
+        moveDeptInput.value = "";
+        populateMoveDeptList(doc.dept_id);
+        showMoveError("");
+        setMoveBusy(false);
+        showModal(moveModal);
+        setTimeout(function () {
+          moveDeptInput.focus();
+        }, 0);
+      }
+
+      function closeMoveModal() {
+        if (moveSubmitting) return;
+        hideModal(moveModal);
+        moveTarget = null;
+      }
+
+      async function submitMove() {
+        if (!moveTarget || moveSubmitting) return;
+
+        const newDept = moveDeptInput.value
+          .replace(/[\u0000-\u001f\u007f]/g, "")
+          .trim()
+          .toLowerCase();
+
+        if (!newDept) {
+          showMoveError("请输入目标部门");
+          moveDeptInput.focus();
+          return;
+        }
+        if (newDept === moveTarget.dept_id) {
+          showMoveError("目标部门与当前部门相同");
+          moveDeptInput.focus();
+          return;
+        }
+        if (newDept.length > 128) {
+          showMoveError("部门 ID 长度不能超过 128 个字符");
+          moveDeptInput.focus();
+          return;
+        }
+
+        const target = moveTarget;
+        moveSubmitting = true;
+        showMoveError("");
+        setMoveBusy(true);
+
+        try {
+          const response = await authFetch(
+            "/api/docs/" + encodeURIComponent(target.doc_id) + "/department",
+            {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                dept_id: target.dept_id,
+                new_dept_id: newDept
+              })
+            }
+          );
+          const data = await response.json().catch(function () { return {}; });
+
+          if (!response.ok) {
+            throw new Error(formatDetail(data.detail) || "HTTP " + response.status);
+          }
+
+          hideModal(moveModal);
+          moveTarget = null;
+          localDepartments.add(newDept);
+
+          const previousDept = deptSelect.value;
+          await loadDocuments();
+          await refreshDepartments({ selected: previousDept });
+          if (deptSelect.value !== previousDept) {
+            resetSessionForDept(deptSelect.value);
+          }
+
+          showToast(
+            "已将 " + target.doc_id + " 迁移至 " + newDept +
+            "，更新 " + (data.updated_points != null ? data.updated_points : "?") +
+            " 个分块",
+            "success"
+          );
+        } catch (err) {
+          if (isAuthError(err)) return;
+          showMoveError(err.message || String(err));
+        } finally {
+          moveSubmitting = false;
+          setMoveBusy(false);
+        }
+      }
+
+      function setDocsBusy(value) {
+        docsRefreshBtn.disabled = value || docsLoading;
+        docsTableBody.querySelectorAll("button[data-action]").forEach(function (button) {
+          button.disabled = value;
+        });
+      }
+
+      async function deleteDocument(doc) {
+        if (!doc || deletingDocument) return;
+
+        const displayName = doc.filename || doc.doc_id;
+        const confirmed = await showConfirm({
+          title: "删除文档",
+          message: "确定要从 " + doc.dept_id + " 删除【" + displayName + "】吗？",
+          hint: "该文档在该部门下的所有版本都会被移除，且不可恢复。",
+          confirmText: "删除",
+          danger: true
+        });
+        if (!confirmed) return;
+
+        deletingDocument = true;
+        setDocsBusy(true);
+
+        try {
+          const response = await authFetch(
+            "/api/docs/" + encodeURIComponent(doc.doc_id) +
+            "?dept_id=" + encodeURIComponent(doc.dept_id),
+            { method: "DELETE" }
+          );
+          const data = await response.json().catch(function () { return {}; });
+
+          if (!response.ok) {
+            throw new Error(formatDetail(data.detail) || "HTTP " + response.status);
+          }
+
+          const previousDept = deptSelect.value;
+          await loadDocuments();
+          await refreshDepartments({ selected: previousDept });
+          if (deptSelect.value !== previousDept) {
+            resetSessionForDept(deptSelect.value);
+          }
+
+          showToast(
+            "已删除 " + displayName + "，移除 " +
+            (data.deleted_points != null ? data.deleted_points : "?") + " 个分块",
+            "success"
+          );
+        } catch (err) {
+          if (isAuthError(err)) return;
+          showToast("删除失败：" + (err.message || String(err)), "error");
+        } finally {
+          deletingDocument = false;
+          setDocsBusy(false);
+        }
+      }
+
+      // -----------------------------------------------------------------
+      // 用户管理（仅管理员）
+      // -----------------------------------------------------------------
+      function showUsersError(message) {
+        usersError.textContent = message || "";
+        usersError.classList.toggle("hidden", !message);
+      }
+
+      function showAddUserError(message) {
+        addUserError.textContent = message || "";
+        addUserError.classList.toggle("hidden", !message);
+      }
+
+      function renderUsersMessage(message, tone) {
+        usersTableBody.replaceChildren();
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 5;
+        cell.className = "table-empty" + (tone === "error" ? " is-error" : "");
+        cell.textContent = message;
+        row.appendChild(cell);
+        usersTableBody.appendChild(row);
+      }
+
+      function setUsersBusy(value) {
+        usersRefreshBtn.disabled = value || usersLoading;
+        usersTableBody.querySelectorAll("button[data-action]").forEach(function (button) {
+          button.disabled = value;
+        });
+      }
+
+      function setAddUserBusy(value) {
+        addUserSubmitting = value;
+        addUserBtn.disabled = value;
+        newUsername.disabled = value;
+        newPassword.disabled = value;
+        newDeptId.disabled = value;
+        addUserBtn.textContent = value ? "添加中…" : "添加";
+      }
+
+      function renderUsers(users) {
+        usersTableBody.replaceChildren();
+        usersCount.textContent = users.length + " 个账号";
+
+        if (!users.length) {
+          renderUsersMessage("暂无账号。", "idle");
+          return;
+        }
+
+        users.forEach(function (user, index) {
+          const row = document.createElement("tr");
+
+          // 用户名 + 内置标记
+          const nameCell = document.createElement("td");
+          nameCell.dataset.label = "用户名";
+          const nameLine = document.createElement("div");
+          nameLine.className = "ledger-name-line";
+          const nameText = document.createElement("span");
+          nameText.className = "ledger-mono-name";
+          nameText.textContent = user.username;
+          nameLine.appendChild(nameText);
+          if (user.builtin) {
+            const builtinBadge = document.createElement("span");
+            builtinBadge.className = "mono-label";
+            builtinBadge.textContent = "[内置]";
+            nameLine.appendChild(builtinBadge);
+          }
+          nameCell.appendChild(nameLine);
+
+          // 角色：方括号等宽标签
+          const roleCell = document.createElement("td");
+          roleCell.dataset.label = "角色";
+          const roleBadge = document.createElement("span");
+          roleBadge.className = "mono-label";
+          roleBadge.textContent = user.role === "admin" ? "[管理员]" : "[员工]";
+          roleCell.appendChild(roleBadge);
+
+          // 所属部门
+          const deptCell = document.createElement("td");
+          deptCell.dataset.label = "所属部门";
+          deptCell.className = "ledger-mono";
+          deptCell.textContent = user.dept_id || "—";
+
+          // 创建时间
+          const timeCell = document.createElement("td");
+          timeCell.dataset.label = "创建时间";
+          timeCell.className = "ledger-time";
+          timeCell.textContent = formatTimestamp(user.created_at);
+
+          // 操作
+          const actionCell = document.createElement("td");
+          actionCell.dataset.label = "操作";
+          actionCell.className = "ledger-actions";
+          if (user.role === "admin" || user.builtin) {
+            const protectedLabel = document.createElement("span");
+            protectedLabel.className = "mono-label";
+            protectedLabel.textContent = "受保护";
+            actionCell.appendChild(protectedLabel);
+          } else {
+            const deleteBtn = document.createElement("button");
+            deleteBtn.type = "button";
+            deleteBtn.dataset.action = "delete";
+            deleteBtn.dataset.index = String(index);
+            deleteBtn.className = "btn btn-danger-ghost btn-small";
+            deleteBtn.textContent = "删除";
+            actionCell.appendChild(deleteBtn);
+          }
+
+          row.append(nameCell, roleCell, deptCell, timeCell, actionCell);
+          usersTableBody.appendChild(row);
+        });
+      }
+
+      function populateUsersDeptList() {
+        const fragment = document.createDocumentFragment();
+        Array.from(deptSelect.options).forEach(function (option) {
+          const value = option.value.trim();
+          if (!value) return;
+          const item = document.createElement("option");
+          item.value = value;
+          fragment.appendChild(item);
+        });
+        usersDeptList.replaceChildren(fragment);
+      }
+
+      async function loadUsers() {
+        if (usersLoading) return;
+        usersLoading = true;
+        usersRefreshBtn.disabled = true;
+        showUsersError("");
+        renderUsersMessage("正在加载账号列表…", "idle");
+
+        try {
+          const response = await authFetch("/api/auth/users", { cache: "no-store" });
+          if (!response.ok) throw new Error(await readErrorDetail(response));
+
+          const users = await response.json();
+          usersCache = Array.isArray(users) ? users : [];
+          renderUsers(usersCache);
+        } catch (err) {
+          if (isAuthError(err)) return;
+          usersCache = [];
+          usersCount.textContent = "-- 个账号";
+          showUsersError("账号列表加载失败：" + (err.message || String(err)));
+          renderUsersMessage("加载失败，请点击“刷新”重试。", "error");
+        } finally {
+          usersLoading = false;
+          usersRefreshBtn.disabled = false;
+        }
+      }
+
+      function openUsersModal() {
+        if (!isAdminUser()) {
+          showToast("仅管理员可管理用户", "error");
+          return;
+        }
+        populateUsersDeptList();
+        newUsername.value = "";
+        newPassword.value = "";
+        newDeptId.value = deptSelect.value || "";
+        showAddUserError("");
+        showUsersError("");
+        setAddUserBusy(false);
+        showModal(usersModal);
+        loadUsers();
+        window.setTimeout(function () {
+          newUsername.focus();
+        }, 0);
+      }
+
+      function closeUsersModal() {
+        if (addUserSubmitting || deletingUser) return;
+        const wasOpen = !usersModal.classList.contains("hidden");
+        hideModal(usersModal);
+        if (wasOpen) {
+          usersBtn.focus();
+        }
+      }
+
+      async function submitAddUser(event) {
+        if (event) event.preventDefault();
+        if (addUserSubmitting) return;
+
+        const username = newUsername.value.trim().toLowerCase();
+        const password = newPassword.value;
+        const deptId = newDeptId.value
+          .replace(/[\u0000-\u001f\u007f]/g, "")
+          .trim()
+          .toLowerCase();
+
+        if (!username || !password || !deptId) {
+          showAddUserError("用户名、密码和部门都不能为空");
+          return;
+        }
+        if (password.length < 8) {
+          showAddUserError("密码至少需要 8 位");
+          newPassword.focus();
+          return;
+        }
+
+        setAddUserBusy(true);
+        showAddUserError("");
+
+        try {
+          const response = await authFetch("/api/auth/users", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              username: username,
+              password: password,
+              dept_id: deptId
+            })
+          });
+          const data = await response.json().catch(function () { return {}; });
+
+          if (!response.ok) {
+            throw new Error(formatDetail(data.detail) || "HTTP " + response.status);
+          }
+
+          newUsername.value = "";
+          newPassword.value = "";
+          newDeptId.value = data.dept_id || deptId;
+          await loadUsers();
+          showToast(
+            "已添加员工账号 " + (data.username || username) +
+            "（部门 " + (data.dept_id || deptId) + "）",
+            "success"
+          );
+          newUsername.focus();
+        } catch (err) {
+          if (isAuthError(err)) return;
+          showAddUserError(err.message || String(err));
+        } finally {
+          setAddUserBusy(false);
+        }
+      }
+
+      async function deleteUser(user) {
+        if (!user || deletingUser) return;
+
+        const confirmed = await showConfirm({
+          title: "删除员工账号",
+          message: "确定要删除账号【" + user.username + "】吗？",
+          hint: "删除后该账号立即无法登录，已签发的 Token 也会在下次请求时失效。",
+          confirmText: "删除",
+          danger: true
+        });
+        if (!confirmed) return;
+
+        deletingUser = true;
+        setUsersBusy(true);
+
+        try {
+          const response = await authFetch(
+            "/api/auth/users/" + encodeURIComponent(user.username),
+            { method: "DELETE" }
+          );
+          const data = await response.json().catch(function () { return {}; });
+
+          if (!response.ok) {
+            throw new Error(formatDetail(data.detail) || "HTTP " + response.status);
+          }
+
+          await loadUsers();
+          showToast(data.message || ("已删除账号 " + user.username), "success");
+        } catch (err) {
+          if (isAuthError(err)) return;
+          showToast("删除失败：" + (err.message || String(err)), "error");
+        } finally {
+          deletingUser = false;
+          setUsersBusy(false);
         }
       }
 
@@ -444,13 +3742,18 @@
           const response = await fetch("/health", { cache: "no-store" });
           if (!response.ok) throw new Error("HTTP " + response.status);
           const data = await response.json();
-          connDot.className = "h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]";
+          connDot.className = "conn-dot is-online";
           connText.textContent = data.agent_ready ? "在线 · Agent 就绪" : "在线 · Agent 未就绪";
-          connText.className = "text-emerald-400";
+          connText.className = "conn-text is-online";
+
+          // 服务恢复后自动补拉一次，避免一次失败后一直停留在旧选项上
+          if (deptRefreshFailed) {
+            refreshDepartments({ selected: deptSelect.value });
+          }
         } catch (err) {
-          connDot.className = "h-2 w-2 rounded-full bg-red-500";
+          connDot.className = "conn-dot is-offline";
           connText.textContent = "离线 · 无法连接服务";
-          connText.className = "text-red-400";
+          connText.className = "conn-text is-offline";
         }
       }
 
@@ -458,7 +3761,12 @@
       // 文件上传
       // -----------------------------------------------------------------
       async function uploadFile(file) {
-        if (!file || uploading) return;
+        if (!file || uploading || confirmingUpload) return;
+
+        if (!isAdminUser()) {
+          setUploadState("error", "上传失败：仅管理员可上传文档");
+          return;
+        }
 
         if (!/\.pdf$/i.test(file.name)) {
           setUploadState("error", "上传失败：仅支持 PDF 文件（后缀 .pdf）");
@@ -470,15 +3778,42 @@
         }
 
         const deptId = deptSelect.value;
+        if (!deptId) {
+          setUploadState("error", "上传失败：请先选择目标部门");
+          return;
+        }
+
+        // 上传前二次确认，避免选错部门后才发现
+        confirmingUpload = true;
+        updateControls();
+        let confirmed = false;
+        try {
+          confirmed = await showConfirm({
+            title: "确认上传",
+            message: "您确定要将此文件上传至【" + deptId + "】吗？",
+            hint: file.name + " · " + formatBytes(file.size),
+            confirmText: "确认上传"
+          });
+        } finally {
+          confirmingUpload = false;
+          updateControls();
+          fileInput.value = "";
+        }
+
+        if (!confirmed) {
+          setUploadState("idle", "已取消上传：" + file.name);
+          return;
+        }
+
         setUploading(true);
-        setUploadState("uploading", "Uploading...\n正在解析并入库：" + file.name);
+        setUploadState("uploading", "正在上传…\n正在解析并入库：" + file.name);
 
         const form = new FormData();
         form.append("file", file);
         form.append("dept_id", deptId);
 
         try {
-          const response = await fetch("/api/docs/upload", {
+          const response = await authFetch("/api/docs/upload", {
             method: "POST",
             body: form
           });
@@ -494,17 +3829,31 @@
             unchanged: "内容未修改，未重复写入"
           };
           const statusLabel = statusMap[data.status] || data.status;
+          const warnings = Array.isArray(data.warnings)
+            ? data.warnings.filter(Boolean)
+            : [];
+          const ocrPages = data.ocr && Array.isArray(data.ocr.pages_ocr)
+            ? data.ocr.pages_ocr.length
+            : 0;
+          const ocrSummary = ocrPages > 0
+            ? " · OCR 页 " + ocrPages + (data.ocr.used ? "（已识别）" : "（未入库）")
+            : "";
           setUploadState(
             "success",
             statusLabel + " · " + data.doc_id + "\n" +
             "部门 " + data.dept_id + " · 切块 " + data.chunk_count +
             " · 父块 " + data.parent_count + " · 写入 " + data.written_points +
-            " · 停用 " + data.deactivated_points + " · " + data.elapsed_seconds + "s"
+            " · 停用 " + data.deactivated_points + " · " + data.elapsed_seconds + "s" +
+            ocrSummary +
+            (warnings.length ? "\n" + warnings.join("\n") : "")
           );
 
-          // 上传成功后刷新部门列表，并保持选中刚上传的部门
+          // 上传成功后刷新部门列表，并保持选中刚上传的部门。
+          // 先登记到本地集合，即使这次聚合查询短暂失败，选项也不会被刷掉。
+          localDepartments.add(deptId);
           await refreshDepartments({ selected: deptId });
         } catch (err) {
+          if (isAuthError(err)) return;
           setUploadState("error", "上传失败：" + (err.message || String(err)));
         } finally {
           setUploading(false);
@@ -528,14 +3877,14 @@
         dropZone.addEventListener(name, function (event) {
           event.preventDefault();
           if (uploading) return;
-          dropZone.classList.add("border-indigo-400", "bg-indigo-500/10");
+          dropZone.classList.add("is-dragging");
         });
       });
 
       ["dragleave", "drop"].forEach(function (name) {
         dropZone.addEventListener(name, function (event) {
           event.preventDefault();
-          dropZone.classList.remove("border-indigo-400", "bg-indigo-500/10");
+          dropZone.classList.remove("is-dragging");
         });
       });
 
@@ -581,11 +3930,13 @@
 
           if (!state.answerStarted) {
             state.answerStarted = true;
+            ai.rawText = "";
             ai.content.textContent = "";
-            ai.content.classList.remove("text-slate-400");
+            ai.content.classList.remove("is-placeholder");
             ai.bubble.classList.remove("typing");
           }
-          ai.content.textContent += delta;
+          ai.rawText += delta;
+          scheduleAnswerRender(ai);
           scrollToBottom();
           return;
         }
@@ -599,20 +3950,35 @@
           if (!state.answerStarted) {
             if (state.verdict === "NO") {
               ai.content.textContent = "未能在知识库中找到足够相关的资料。";
-              ai.content.classList.add("text-slate-400");
+              ai.content.classList.add("is-placeholder");
             } else {
               ai.content.textContent = "（模型未返回内容）";
-              ai.content.classList.add("text-slate-400");
+              ai.content.classList.add("is-placeholder");
             }
+          } else {
+            // done 到达时补一次最终渲染，避免最后一帧还在 rAF 队列里
+            renderMarkdown(ai.content, ai.rawText);
           }
 
           const meta = document.createElement("div");
-          meta.className = "mt-2 text-[11px] text-slate-500";
-          meta.textContent =
+          meta.className = "msg-meta";
+          let metaText =
             "is_relevant=" + (data.is_relevant || "-") +
             " · retry_count=" + (data.retry_count != null ? data.retry_count : 0) +
             " · thread=" + (data.thread_id || currentThreadId);
-          ai.bubble.appendChild(meta);
+          const usage = data.context_usage || {};
+          if (usage.kept_blocks != null) {
+            metaText += " · 上下文 " + usage.kept_blocks + " 块/" +
+              usage.used_tokens + " tokens";
+            if (usage.truncated) {
+              metaText += "（已裁剪 " + usage.dropped_blocks + " 块）";
+            }
+          }
+          if (data.query_condensed) {
+            metaText += " · 已结合上文补全查询";
+          }
+          meta.textContent = metaText;
+          ai.wrapper.appendChild(meta);
           scrollToBottom();
           return;
         }
@@ -661,34 +4027,44 @@
       // -----------------------------------------------------------------
       async function sendQuestion() {
         if (busy) return;
+        if (!authState.token) {
+          showLogin("请先登录后再提问");
+          return;
+        }
 
         const question = questionInput.value.trim();
         if (!question) return;
 
-        const deptId = deptSelect.value;
+        // 员工部门只以 Token 为准；管理员使用下拉框中选择的部门
+        const deptId = isAdminUser()
+          ? deptSelect.value
+          : ((authState.user && authState.user.dept_id) || "");
         if (!deptId) {
-          addError("请先选择部门");
+          addError(isAdminUser() ? "请先选择部门" : "当前账号未分配部门");
           return;
         }
 
         questionInput.value = "";
+        autoResizeQuestionInput();
         addMessage("user", question);
 
         const ai = addMessage("ai", "正在思考…");
         ai.bubble.classList.add("typing");
-        ai.content.classList.add("text-slate-400");
+        ai.content.classList.add("is-placeholder");
         showStatus("已连接，正在处理问题…");
         setBusy(true);
+        chatController = new AbortController();
 
         try {
-          const response = await fetch("/api/chat", {
+          const response = await authFetch("/api/chat", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               dept_id: deptId,
               thread_id: currentThreadId,
               question: question
-            })
+            }),
+            signal: chatController.signal
           });
 
           if (!response.ok) {
@@ -697,6 +4073,9 @@
 
           await consumeSSE(response, ai);
         } catch (err) {
+          if (err.name === "AbortError") return;
+          if (isAuthError(err)) return;
+
           hideStatus();
           ai.bubble.classList.remove("typing");
 
@@ -706,6 +4085,7 @@
           }
           addError(err.message || String(err));
         } finally {
+          chatController = null;
           hideStatus();
           ai.bubble.classList.remove("typing");
           setBusy(false);
@@ -714,6 +4094,7 @@
       }
 
       sendBtn.addEventListener("click", sendQuestion);
+      questionInput.addEventListener("input", autoResizeQuestionInput);
 
       questionInput.addEventListener("keydown", function (event) {
         if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -724,13 +4105,32 @@
 
       // 切换部门：同一 thread_id 会携带旧部门上下文，因此强制开启新会话
       deptSelect.addEventListener("change", function () {
-        if (busy || uploading) return;
+        if (busy || uploading || !isAdminUser()) return;
         resetSessionForDept(deptSelect.value);
+      });
+
+      // 登录 / 退出
+      loginForm.addEventListener("submit", submitLogin);
+      logoutBtn.addEventListener("click", logout);
+      [loginUsername, loginPassword].forEach(function (input) {
+        input.addEventListener("input", function () {
+          showLoginError("");
+        });
       });
 
       newDeptBtn.addEventListener("click", showCustomDept);
       customDeptConfirm.addEventListener("click", commitCustomDept);
       customDeptCancel.addEventListener("click", hideCustomDept);
+      deptRetryBtn.addEventListener("click", function () {
+        refreshDepartments({ selected: deptSelect.value });
+      });
+
+      // 回到页面时同步一次：其他标签页新建的部门也能及时出现在下拉框里
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible" && !busy && !uploading) {
+          refreshDepartments({ selected: deptSelect.value });
+        }
+      });
 
       customDeptInput.addEventListener("keydown", function (event) {
         if (event.key === "Enter" && !event.isComposing) {
@@ -743,28 +4143,122 @@
       });
 
       customDeptInput.addEventListener("input", function () {
-        customDeptInput.classList.remove("border-red-500");
+        customDeptInput.classList.remove("is-invalid");
+      });
+
+      // 文档管理面板
+      docsBtn.addEventListener("click", openDocsModal);
+      docsCloseBtn.addEventListener("click", closeDocsModal);
+      docsRefreshBtn.addEventListener("click", loadDocuments);
+
+      docsTableBody.addEventListener("click", function (event) {
+        const button = event.target.closest("button[data-action]");
+        if (!button) return;
+        const index = Number(button.dataset.index);
+        const doc = docsCache[index];
+        if (!doc) return;
+        if (button.dataset.action === "move") {
+          openMoveModal(doc);
+        } else if (button.dataset.action === "delete") {
+          deleteDocument(doc);
+        }
+      });
+
+      // 用户管理面板
+      usersBtn.addEventListener("click", openUsersModal);
+      usersCloseBtn.addEventListener("click", closeUsersModal);
+      usersRefreshBtn.addEventListener("click", loadUsers);
+      addUserForm.addEventListener("submit", submitAddUser);
+      [newUsername, newPassword, newDeptId].forEach(function (input) {
+        input.addEventListener("input", function () {
+          showAddUserError("");
+        });
+      });
+
+      usersTableBody.addEventListener("click", function (event) {
+        const button = event.target.closest("button[data-action='delete']");
+        if (!button) return;
+        const index = Number(button.dataset.index);
+        const user = usersCache[index];
+        if (!user) return;
+        deleteUser(user);
+      });
+
+      // 修改部门
+      moveCancelBtn.addEventListener("click", closeMoveModal);
+      moveConfirmBtn.addEventListener("click", submitMove);
+      moveDeptInput.addEventListener("input", function () {
+        showMoveError("");
+      });
+      moveDeptInput.addEventListener("keydown", function (event) {
+        if (event.key === "Enter" && !event.isComposing) {
+          event.preventDefault();
+          submitMove();
+        }
+      });
+
+      // 二次确认
+      confirmOkBtn.addEventListener("click", function () {
+        settleConfirm(true);
+      });
+      confirmCancelBtn.addEventListener("click", function () {
+        settleConfirm(false);
+      });
+
+      // 点击遮罩关闭；确认框按“取消”处理
+      docsModal.addEventListener("click", function (event) {
+        if (event.target === docsModal) closeDocsModal();
+      });
+      moveModal.addEventListener("click", function (event) {
+        if (event.target === moveModal) closeMoveModal();
+      });
+      confirmModal.addEventListener("click", function (event) {
+        if (event.target === confirmModal) settleConfirm(false);
+      });
+
+      document.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") {
+          if (!confirmModal.classList.contains("hidden")) {
+            event.preventDefault();
+            settleConfirm(false);
+            return;
+          }
+          if (!moveModal.classList.contains("hidden")) {
+            event.preventDefault();
+            closeMoveModal();
+            return;
+          }
+          if (!docsModal.classList.contains("hidden")) {
+            event.preventDefault();
+            closeDocsModal();
+            return;
+          }
+          if (!usersModal.classList.contains("hidden")) {
+            event.preventDefault();
+            closeUsersModal();
+          }
+        } else if (event.key === "Enter" && !confirmModal.classList.contains("hidden")) {
+          event.preventDefault();
+          settleConfirm(true);
+        }
       });
 
       // -----------------------------------------------------------------
       // 初始化
       // -----------------------------------------------------------------
       deptLabel.textContent = deptSelect.value;
-      addMessage(
-        "ai",
-        "控制台已就绪。选择部门后上传 PDF，或直接输入问题开始对话。"
-      );
+      updateEmptyState();
+      autoResizeQuestionInput();
 
       if (location.protocol === "file:") {
         addError("请通过 FastAPI 访问本页面（如 http://127.0.0.1:8000/），直接打开本地文件无法调用 API。");
       }
 
-      // 页面加载时用后端聚合结果替换静态兜底选项
-      refreshDepartments();
+      // 先校验登录状态，通过后再加载部门列表与文档数据
+      bootstrapAuth();
 
       checkHealth();
       setInterval(checkHealth, 15000);
-      questionInput.focus();
     })();
   </script>
 </body>

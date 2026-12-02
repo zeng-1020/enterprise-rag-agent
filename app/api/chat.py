@@ -7,7 +7,9 @@
 - ``answer``: 大模型输出增量
   ``{"delta": "年假"}``；前端按顺序拼接即可得到完整答案
 - ``done``: 本轮结束
-  ``{"thread_id": "...", "dept_id": "...", "is_relevant": "YES", "retry_count": 0}``
+  ``{"thread_id": "...", "dept_id": "...", "is_relevant": "YES", "retry_count": 0,
+  "query_condensed": false, "context_usage": {...}}``；
+  ``context_usage`` 是本轮上下文预算的观测信息（保留/裁剪块数、Token 用量）
 - ``error``: 服务端异常
   ``{"message": "服务处理失败，请稍后重试"}``
 
@@ -20,46 +22,42 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field, field_validator
 from sse_starlette.sse import EventSourceResponse
 
 from app.agent.graph import build_thread_config
 from app.agent.state import AgentState, create_initial_state
+from app.agent.stream import stream_agent_events
+from app.api.auth import CurrentUser, get_current_user
 from app.api.deps import get_agent_graph
+from app.core.tenant import normalize_dept_id
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["对话"])
 
-# 节点开始时的状态提示
-NODE_START_STATUS = {
-    "retrieve": "正在检索知识库…",
-    "evaluate": "正在评估检索结果的相关性…",
-    "generate": "正在生成答案…",
-}
-
-# rewrite 节点带重试序号，单独处理
-REWRITE_NODE = "rewrite"
-
-_NODE_NAMES = {"retrieve", "evaluate", "rewrite", "generate"}
-
 
 class ChatRequest(BaseModel):
-    """对话请求体。"""
+    """对话请求体。
 
-    dept_id: str = Field(
-        ...,
-        min_length=1,
+    ``dept_id`` 仅对管理员生效：管理员可指定任意部门；
+    员工即使传入也会被服务端强制替换为 Token 中的部门。
+    """
+
+    dept_id: str | None = Field(
+        default=None,
         max_length=128,
-        description="部门 ID，用于强制多租户数据隔离",
+        description=(
+            "部门 ID。管理员必须指定；员工无需填写，"
+            "填写了也会被忽略并强制使用登录账号所属部门"
+        ),
     )
     thread_id: str = Field(
         ...,
@@ -74,7 +72,7 @@ class ChatRequest(BaseModel):
         description="用户问题",
     )
 
-    @field_validator("dept_id", "thread_id", "question")
+    @field_validator("thread_id", "question")
     @classmethod
     def _strip_and_validate(cls, value: str) -> str:
         """去掉首尾空白，并拒绝纯空白字符串。"""
@@ -82,6 +80,18 @@ class ChatRequest(BaseModel):
         if not normalized:
             raise ValueError("不能为空或仅包含空白字符")
         return normalized
+
+    @field_validator("dept_id")
+    @classmethod
+    def _strip_optional_dept(cls, value: str | None) -> str | None:
+        """dept_id 可选；去空白并统一小写，空字符串转为 None。
+
+        最终边界由鉴权层决定：员工强制使用 Token 内部门，
+        管理员使用这里传入的部门。
+        """
+        if value is None or not value.strip():
+            return None
+        return normalize_dept_id(value)
 
 
 @router.post(
@@ -91,16 +101,45 @@ class ChatRequest(BaseModel):
 )
 async def chat(
     payload: ChatRequest,
+    current_user: CurrentUser = Depends(get_current_user),
     graph: CompiledStateGraph = Depends(get_agent_graph),
 ) -> EventSourceResponse:
     """以 Server-Sent Events 流式返回问答过程与最终答案。
 
     使用 ``POST`` 而非浏览器原生 ``EventSource``（其只支持 GET），
     前端应通过 ``fetch`` + ``ReadableStream`` 消费。
+
+    租户边界以 Token 为准：
+    - 员工：忽略请求体中的 ``dept_id``，强制使用 Token 内的部门；
+    - 管理员：必须显式指定 ``dept_id``，允许切换部门。
     """
+    if current_user.role == "admin":
+        if not payload.dept_id:
+            raise HTTPException(
+                status_code=400,
+                detail="管理员调用对话接口时必须指定 dept_id",
+            )
+        dept_id = payload.dept_id
+    else:
+        if not current_user.dept_id:
+            # get_current_user 已保证员工 Token 含部门，这里仅作防御
+            raise HTTPException(status_code=401, detail="登录凭证缺少部门信息")
+        dept_id = normalize_dept_id(current_user.dept_id)
+        if payload.dept_id and payload.dept_id != dept_id:
+            logger.warning(
+                "已忽略员工越权 dept_id：username=%s, requested=%s, forced=%s",
+                current_user.username,
+                payload.dept_id,
+                dept_id,
+            )
+
     # thread_id 是 Checkpointer 的状态主键，必须随每次调用传入
     config = build_thread_config(payload.thread_id)
-    initial_state = create_initial_state(payload.question, payload.dept_id)
+    initial_state = create_initial_state(
+        payload.question,
+        dept_id,
+        role=current_user.role,
+    )
 
     return EventSourceResponse(
         _stream_chat(graph, initial_state, config),
@@ -114,118 +153,9 @@ async def _stream_chat(
     initial_state: AgentState,
     config: dict[str, Any],
 ) -> AsyncIterator[dict[str, str]]:
-    """消费 ``astream_events``，转换为 status / answer / done / error 事件。"""
-    answer_started = False
-    rewrite_attempt = 0
-
-    try:
-        yield _sse(
-            "status",
-            {"node": "start", "message": "已连接，正在处理问题…"},
-        )
-
-        async for event in graph.astream_events(
-            initial_state,
-            config=config,
-            version="v2",
-        ):
-            kind = event.get("event")
-            metadata = event.get("metadata") or {}
-            node = metadata.get("langgraph_node")
-            event_name = event.get("name")
-
-            # ---------- 节点开始：检索 / 评估 / 重写 / 生成 ----------
-            if kind == "on_chain_start" and node in _NODE_NAMES:
-                if event_name != node:
-                    continue
-
-                if node == REWRITE_NODE:
-                    rewrite_attempt += 1
-                    message = (
-                        f"评估不相关，正在进行第 {rewrite_attempt} 次重试，"
-                        "并优化检索查询…"
-                    )
-                else:
-                    message = NODE_START_STATUS[node]
-
-                yield _sse("status", {"node": node, "message": message})
-
-            # ---------- 评估结束：告知评估结论 ----------
-            elif kind == "on_chain_end" and node == "evaluate":
-                if event_name != node:
-                    continue
-
-                output = (event.get("data") or {}).get("output")
-                verdict = (
-                    output.get("is_relevant") if isinstance(output, dict) else None
-                )
-                if verdict == "YES":
-                    yield _sse(
-                        "status",
-                        {
-                            "node": "evaluate",
-                            "message": "检索结果与问题相关，准备生成答案…",
-                        },
-                    )
-                elif verdict == "NO":
-                    yield _sse(
-                        "status",
-                        {
-                            "node": "evaluate",
-                            "message": "未找到足够相关的资料",
-                        },
-                    )
-
-            # ---------- 生成阶段 token 增量 ----------
-            elif kind == "on_chat_model_stream" and node == "generate":
-                text = _extract_text((event.get("data") or {}).get("chunk"))
-                if text:
-                    answer_started = True
-                    yield _sse("answer", {"delta": text})
-
-            # ---------- 兜底：模型未产生流式 token 时一次性推送 ----------
-            elif (
-                kind == "on_chat_model_end"
-                and node == "generate"
-                and not answer_started
-            ):
-                text = _extract_text((event.get("data") or {}).get("output"))
-                if text:
-                    answer_started = True
-                    yield _sse("answer", {"delta": text})
-
-        # 图执行完成后读取最终状态（连接由 lifespan 托管，仍在同一事件循环内）
-        snapshot = await graph.aget_state(config)
-        values = snapshot.values or {}
-        verdict = values.get("is_relevant", "NO")
-        retry_count = values.get("retry_count", rewrite_attempt)
-
-        if verdict == "NO" and not answer_started:
-            yield _sse(
-                "status",
-                {
-                    "node": "end",
-                    "message": "重试次数已耗尽，未能找到相关资料",
-                },
-            )
-
-        yield _sse(
-            "done",
-            {
-                "thread_id": config["configurable"]["thread_id"],
-                "dept_id": values.get("dept_id", initial_state["dept_id"]),
-                "is_relevant": verdict,
-                "retry_count": retry_count,
-            },
-        )
-
-    except asyncio.CancelledError:
-        # 客户端主动断开连接，属于正常结束，不记录为异常
-        logger.info("SSE 客户端已断开，终止本轮 Agent 执行")
-        raise
-    except Exception:
-        logger.exception("SSE 对话处理失败")
-        yield _sse("error", {"message": "服务处理失败，请稍后重试"})
+    """消费共享事件流，封装为自研 SSE 协议（status / answer / done / error）。"""
+    async for event, data in stream_agent_events(graph, initial_state, config):
+        yield _sse(event, data)
 
 
 def _sse(event: str, data: dict[str, Any]) -> dict[str, str]:
@@ -234,30 +164,3 @@ def _sse(event: str, data: dict[str, Any]) -> dict[str, str]:
         "event": event,
         "data": json.dumps(data, ensure_ascii=False, separators=(",", ":")),
     }
-
-
-def _extract_text(message: Any) -> str:
-    """从 BaseMessage / AIMessageChunk 中提取纯文本。
-
-    兼容字符串内容与多模态内容块（``[{"type": "text", "text": ...}]``）。
-    """
-    if message is None:
-        return ""
-
-    content = getattr(message, "content", None)
-    if content is None and isinstance(message, dict):
-        content = message.get("content")
-
-    if isinstance(content, str):
-        return content
-
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict) and item.get("type") == "text":
-                parts.append(str(item.get("text", "")))
-        return "".join(parts)
-
-    return str(content) if content is not None else ""

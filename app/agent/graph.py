@@ -1,10 +1,15 @@
 """LangGraph 图组装与异步状态持久化。
 
 图结构：
-    START -> retrieve -> evaluate -> 条件路由
+    START -> condense -> retrieve -> evaluate -> 条件路由
                                       ├─ YES                 -> generate -> END
                                       ├─ NO 且 retry < 2     -> rewrite -> retrieve
-                                      └─ NO 且 retry >= 2    -> END
+                                      └─ NO 且 retry >= 2    -> abstain -> END
+
+其中：
+- ``condense`` 结合最近对话把追问补全成可独立检索的查询（只改检索查询）；
+- ``generate`` 内部的上下文预算分配与整块裁剪见 :mod:`app.agent.context`；
+- ``abstain`` 在检索重试耗尽时返回固定拒答文案，避免空回答。
 
 使用方式（由 FastAPI lifespan 托管连接）：
     from app.agent.graph import agent_graph_lifespan
@@ -22,8 +27,8 @@
 - 本图使用 ``AsyncSqliteSaver`` + 异步节点，支持 ``ainvoke`` / ``astream``；
   ``AsyncSqliteSaver`` 的连接必须由 ``async with`` 管理，因此不再提供全局单例，
   应由 FastAPI 的 lifespan 统一创建与关闭；
-- 重试次数耗尽后图直接结束，不会生成答案；
-  调用方应检查 ``is_relevant == "NO"`` 并返回兜底提示；
+- 重试次数耗尽后进入 ``abstain`` 节点，返回固定拒答文案；
+  调用方仍可检查 ``is_relevant == "NO"`` 判断本轮是否命中资料；
 - SQLite 适合单实例部署；多实例生产环境建议替换为 PostgresSaver。
 """
 
@@ -41,6 +46,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from app.agent.nodes import (
+    abstain_node,
+    condense_node,
     evaluate_node,
     generate_node,
     retrieve_node,
@@ -73,7 +80,7 @@ def route_after_evaluate(state: AgentState) -> str:
     Returns:
         - ``"generate"``: 资料相关，进入答案生成；
         - ``"rewrite"``: 不相关且仍有重试额度，重写查询后重新检索；
-        - ``"end"``: 不相关且重试耗尽，结束图执行。
+        - ``"end"``: 不相关且重试耗尽，进入 ``abstain`` 节点返回固定拒答。
     """
     if state.get("is_relevant") == "YES":
         return "generate"
@@ -112,28 +119,32 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
 
     builder = StateGraph(AgentState)
 
+    builder.add_node("condense", condense_node)
     builder.add_node("retrieve", retrieve_node)
     builder.add_node("evaluate", evaluate_node)
     builder.add_node("rewrite", rewrite_node)
     builder.add_node("generate", generate_node)
+    builder.add_node("abstain", abstain_node)
 
-    builder.add_edge(START, "retrieve")
+    builder.add_edge(START, "condense")
+    builder.add_edge("condense", "retrieve")
     builder.add_edge("retrieve", "evaluate")
 
-    # 条件路由：YES -> generate；NO -> rewrite 或结束
+    # 条件路由：YES -> generate；NO -> rewrite 或兜底拒答
     builder.add_conditional_edges(
         "evaluate",
         route_after_evaluate,
         {
             "generate": "generate",
             "rewrite": "rewrite",
-            "end": END,
+            "end": "abstain",
         },
     )
 
     # 重写查询后回到检索节点，形成有限重试循环
     builder.add_edge("rewrite", "retrieve")
     builder.add_edge("generate", END)
+    builder.add_edge("abstain", END)
 
     graph = builder.compile(checkpointer=checkpointer)
 
