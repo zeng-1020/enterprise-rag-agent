@@ -8,20 +8,25 @@
   ``{"delta": "年假"}``；前端按顺序拼接即可得到完整答案
 - ``done``: 本轮结束
   ``{"thread_id": "...", "dept_id": "...", "is_relevant": "YES", "retry_count": 0,
-  "query_condensed": false, "context_usage": {...}}``；
-  ``context_usage`` 是本轮上下文预算的观测信息（保留/裁剪块数、Token 用量）
+  "query_condensed": false, "context_usage": {...}, "history_summarized_turns": 0,
+  "timed_out": false, "citations": [...], "citation_status": "mapped",
+  "retrieval_runs": [...], "timing": {...}}``；超时降级时 ``timed_out=true``，
+  会话累计字符超限时直接返回提醒并带 ``window_limit_exceeded=true``
 - ``error``: 服务端异常
   ``{"message": "服务处理失败，请稍后重试"}``
 
 说明：
-- ``thread_id`` 通过 ``configurable.thread_id`` 传给 Checkpointer，
-  同一 thread_id 的多轮请求会复用同一份持久化状态；
+- 客户端 ``thread_id`` 仅在同一账号、角色和生效部门内复用检查点；
 - 事件由 LangGraph ``astream_events`` 驱动：节点开始/结束时推送 status，
-  generate 节点调用 ``llm.astream``，其 token 增量推送为 answer。
+  generate 节点调用 ``llm.astream``，其 token 增量推送为 answer；
+- 每轮最多 60 秒，单次评估最多 12 秒，可分别通过环境变量配置；
+- 同一会话累计用户提问与助手回答字符超过 ``CONVERSATION_MAX_CHARS``
+  （默认 6000）时，不执行 Agent 图，直接提醒用户开启新一轮对话。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -34,14 +39,33 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.agent.graph import build_thread_config
 from app.agent.state import AgentState, create_initial_state
-from app.agent.stream import stream_agent_events
+from app.agent.stream import count_conversation_chars, stream_agent_events
 from app.api.auth import CurrentUser, get_current_user
 from app.api.deps import get_agent_graph
+from app.config import settings
 from app.core.tenant import normalize_dept_id
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["对话"])
+
+# 仅在本进程事件循环中访问。相同会话的并发写会覆盖彼此的检查点。
+_active_turns: set[str] = set()
+
+
+def _scoped_config(user: CurrentUser, dept_id: str, thread_id: str) -> dict[str, Any]:
+    """用已校验的账号及生效部门划分历史。旧的裸会话号没有归属，不自动读取。"""
+    identity = json.dumps(
+        [user.username, user.account_created_at, user.role, normalize_dept_id(dept_id), thread_id],
+        ensure_ascii=False, separators=(",", ":"),
+    )
+    internal_id = "chat:v2:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return build_thread_config(internal_id)
+
+# 会话累计字符达到上限时的提醒文案（前端“新对话”按钮会创建新的 thread_id）
+WINDOW_LIMIT_REMINDER = (
+    "本轮对话已达到 {limit} 字符上限，请点击“新对话”开启新一轮会话后再提问。"
+)
 
 
 class ChatRequest(BaseModel):
@@ -63,7 +87,7 @@ class ChatRequest(BaseModel):
         ...,
         min_length=1,
         max_length=256,
-        description="会话/线程 ID，作为 Checkpointer 的 thread_id",
+        description="当前账号与部门内的会话 ID，服务端派生检查点主键",
     )
     question: str = Field(
         ...,
@@ -133,8 +157,7 @@ async def chat(
                 dept_id,
             )
 
-    # thread_id 是 Checkpointer 的状态主键，必须随每次调用传入
-    config = build_thread_config(payload.thread_id)
+    config = _scoped_config(current_user, dept_id, payload.thread_id)
     initial_state = create_initial_state(
         payload.question,
         dept_id,
@@ -142,7 +165,7 @@ async def chat(
     )
 
     return EventSourceResponse(
-        _stream_chat(graph, initial_state, config),
+        _stream_chat(graph, initial_state, config, payload.thread_id),
         # 定期发送注释帧，避免代理/网关在长 LLM 调用期间断开连接
         ping=15,
     )
@@ -152,10 +175,80 @@ async def _stream_chat(
     graph: CompiledStateGraph,
     initial_state: AgentState,
     config: dict[str, Any],
+    public_thread_id: str,
 ) -> AsyncIterator[dict[str, str]]:
-    """消费共享事件流，封装为自研 SSE 协议（status / answer / done / error）。"""
-    async for event, data in stream_agent_events(graph, initial_state, config):
-        yield _sse(event, data)
+    """在流的生命周期内独占会话，字符检查和图执行使用同一份隔离配置。"""
+    key = config["configurable"]["thread_id"]
+    if key in _active_turns:
+        yield _sse("error", {"message": "该会话正在回答上一条问题，请稍后重试"})
+        return
+    _active_turns.add(key)
+    try:
+        window_chars = await _count_window_chars(graph, config, initial_state["question"])
+        if window_chars > settings.conversation_max_chars:
+            async for event in _stream_window_limit(
+                public_thread_id, initial_state["dept_id"], window_chars
+            ):
+                yield event
+            return
+
+        async for event, data in stream_agent_events(graph, initial_state, config):
+            if event == "done":
+                data["thread_id"] = public_thread_id
+            yield _sse(event, data)
+    except Exception:
+        logger.exception("会话处理失败")
+        yield _sse("error", {"message": "服务处理失败，请稍后重试"})
+    finally:
+        _active_turns.discard(key)
+
+
+async def _count_window_chars(
+    graph: CompiledStateGraph,
+    config: dict[str, Any],
+    question: str,
+) -> int:
+    """统计会话已有消息与当前问题的累计字符数。"""
+    snapshot = await graph.aget_state(config)
+    values = getattr(snapshot, "values", None) or {}
+    messages = values.get("messages") or []
+    return count_conversation_chars(messages) + len(question)
+
+
+async def _stream_window_limit(
+    thread_id: str,
+    dept_id: str,
+    window_chars: int,
+) -> AsyncIterator[dict[str, str]]:
+    """会话累计字符超限时，直接以 SSE 返回提醒，不执行 Agent 图。"""
+    reminder = WINDOW_LIMIT_REMINDER.format(limit=settings.conversation_max_chars)
+    yield _sse(
+        "status",
+        {"node": "window_limit", "message": "本轮对话已达到字符上限"},
+    )
+    yield _sse("answer", {"delta": reminder})
+    yield _sse(
+        "done",
+        {
+            "thread_id": thread_id,
+            "dept_id": dept_id,
+            "is_relevant": "NO",
+            "retry_count": 0,
+            "query_condensed": False,
+            "context_usage": {},
+            "history_summarized_turns": 0,
+            "timed_out": False,
+            "window_limit_exceeded": True,
+            "window_chars": window_chars,
+            "window_limit": settings.conversation_max_chars,
+            "citations": [],
+            "invalid_citations": [],
+            "citation_status": "none",
+            "retrieval_runs": [],
+            "repeated_query": False,
+            "timing": {},
+        },
+    )
 
 
 def _sse(event: str, data: dict[str, Any]) -> dict[str, str]:
