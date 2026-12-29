@@ -10,13 +10,14 @@
 用法：
     .\\.venv\\Scripts\\python.exe scripts\\dify_smoke.py
     .\\.venv\\Scripts\\python.exe scripts\\dify_smoke.py --knowledge-id hr_dept --query "出差住宿标准是多少？"
-    # 配置了 DIFY_API_KEY 时必须带 --api-key
+    # 在进程环境设置 DIFY_API_KEY 或显式提供 --api-key
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 import httpx
@@ -39,9 +40,11 @@ def main() -> int:
     parser.add_argument("--query", default="出差住宿标准是多少？")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--score-threshold", type=float, default=0.0)
-    parser.add_argument("--api-key", default="", help="配置了 DIFY_API_KEY 时需传入")
+    parser.add_argument("--api-key", default=os.environ.get("DIFY_API_KEY", ""), help="Dify 服务密钥")
     parser.add_argument("--timeout", type=float, default=60.0)
     args = parser.parse_args()
+    if not args.api_key:
+        parser.error("请先设置环境变量 DIFY_API_KEY 或提供 --api-key")
 
     base = args.base_url.rstrip("/")
     url = f"{base}/api/dify/retrieval"

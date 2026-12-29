@@ -18,6 +18,7 @@
 - 当前只做检索，不调用 LLM 生成答案，因此不计算幻觉率；
 - 多轮题默认只使用最后一轮问题，不调用 condense 节点；
 - Rerank 未启用时，hybrid_rrf 即最终排序；
+- 混合链路沿用问答的父块选取规则，评测深度至少为 10，供 MRR@10 计算；
 - 该脚本只读 Qdrant，不写入数据。
 """
 
@@ -43,7 +44,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.config import settings  # noqa: E402
-from app.core.hybrid import rrf_fuse  # noqa: E402
+from app.core.hybrid import rank_parent_chunks, rrf_fuse  # noqa: E402
 from app.core.rerank import get_rerank_client  # noqa: E402
 from app.core.retriever import get_retriever  # noqa: E402
 
@@ -180,9 +181,9 @@ def pct(value: float) -> str:
     return f"{value * 100:.2f}%"
 
 
-def format_metrics_table(summary: dict[str, dict[str, float]]) -> str:
+def format_metrics_table(summary: dict[str, dict[str, float]], k: int) -> str:
     lines = [
-        "| 方法 | Hit@5 | Recall@5 | Precision@5 | MRR@10 | nDCG@5 |",
+        f"| 方法 | Hit@{k} | Recall@{k} | Precision@{k} | MRR@10 | nDCG@{k} |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     for method, metrics in summary.items():
@@ -194,40 +195,15 @@ def format_metrics_table(summary: dict[str, dict[str, float]]) -> str:
     return "\n".join(lines)
 
 
-def rerank_fused(
-    query: str,
-    fused: list[dict[str, Any]],
-    top_k: int,
-) -> tuple[list[dict[str, Any]], bool]:
-    """对 RRF 候选做 Rerank；失败时回退到原顺序。"""
-    reranker = get_rerank_client()
-    if not reranker.enabled or not fused:
-        return fused[:top_k], False
-
-    documents = [
-        chunk.get("text") if isinstance(chunk.get("text"), str) else ""
-        for chunk in fused
-    ]
-    ranked = reranker.rerank(query, documents, top_n=top_k)
-    if not ranked:
-        return fused[:top_k], False
-
-    results: list[dict[str, Any]] = []
-    for index, score in ranked:
-        item = dict(fused[index])
-        item["rrf_score"] = item.get("score")
-        item["rerank_score"] = round(score, 6)
-        item["score"] = round(score, 6)
-        results.append(item)
-    return results, True
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description="RAG 检索评测")
     parser.add_argument("--dataset", default=str(DEFAULT_DATASET), help="JSONL 评测集")
     parser.add_argument("--output-dir", default=str(DEFAULT_OUTPUT_DIR), help="报告目录")
     parser.add_argument("--top-k", type=int, default=5, help="指标截断位置")
     args = parser.parse_args()
+    if args.top_k <= 0:
+        parser.error("--top-k 必须大于 0")
+    evaluation_depth = max(10, args.top_k)
 
     dataset_path = Path(args.dataset)
     items = load_dataset(dataset_path)
@@ -282,7 +258,7 @@ def main() -> int:
             dept_id=dept_id,
             top_k=settings.bm25_top_k,
         )
-        hybrid_results = rrf_fuse(
+        fused = rrf_fuse(
             [vector_results, bm25_results],
             k=settings.rrf_k,
         )
@@ -290,15 +266,15 @@ def main() -> int:
         method_results = {
             "vector": vector_results,
             "bm25": bm25_results,
-            "hybrid_rrf": hybrid_results,
+            "hybrid_rrf": rank_parent_chunks(
+                query, fused, evaluation_depth, use_rerank=False
+            ),
         }
+        rerank_applied = False
         if rerank_on:
-            reranked, rerank_applied = rerank_fused(
-                query, hybrid_results, settings.final_top_k
-            )
+            reranked = rank_parent_chunks(query, fused, evaluation_depth)
             method_results["hybrid_rerank"] = reranked
-        else:
-            rerank_applied = False
+            rerank_applied = bool(reranked and "rerank_score" in reranked[0])
 
         item_type = str(item.get("type") or "text")
         row: dict[str, Any] = {
@@ -352,17 +328,17 @@ def main() -> int:
     print(
         "配置："
         f"VECTOR_TOP_K={settings.vector_top_k}, BM25_TOP_K={settings.bm25_top_k}, "
-        f"FINAL_TOP_K={settings.final_top_k}, RRF_K={settings.rrf_k}, "
+        f"评测深度={evaluation_depth}, RRF_K={settings.rrf_k}, "
         f"Rerank={'on' if rerank_on else 'off'}"
     )
     print(f"耗时：{elapsed:.2f}s")
     print("\n总体（文档级相关性）：")
-    print(format_metrics_table(overall_summary))
+    print(format_metrics_table(overall_summary, args.top_k))
 
     print("\n按题型：")
     for item_type, summary in sorted(grouped_summary.items()):
         print(f"\n[{item_type}]")
-        print(format_metrics_table(summary))
+        print(format_metrics_table(summary, args.top_k))
 
     if failures:
         print(f"\n{final_method} 未命中题目：{len(failures)}")
@@ -386,21 +362,23 @@ def main() -> int:
         f"- 时间：{datetime.now().isoformat(timespec='seconds')}",
         f"- 题目：{len(items)}（可回答 {len(answerable)}，不可回答 {len(unanswerable)}，无法映射 {len(unresolved)}）",
         f"- 配置：VECTOR_TOP_K={settings.vector_top_k}, BM25_TOP_K={settings.bm25_top_k}, "
-        f"FINAL_TOP_K={settings.final_top_k}, RRF_K={settings.rrf_k}, "
+        f"评测深度={evaluation_depth}, RRF_K={settings.rrf_k}, "
         f"Rerank={'on' if rerank_on else 'off'}",
         f"- 耗时：{elapsed:.2f}s",
-        "- 说明：multiturn 使用最后一轮问题，未调用 condense；相关性为文档级；"
+        "- 多轮题使用最后一轮问题。相关性按文档标注，混合检索使用问答链路的父块选取规则。 "
         f"Rerank={'已启用' if rerank_on else '未启用'}。",
         "",
         "## 总体",
         "",
-        format_metrics_table(overall_summary),
+        format_metrics_table(overall_summary, args.top_k),
         "",
         "## 按题型",
         "",
     ]
     for item_type, summary in sorted(grouped_summary.items()):
-        report_lines.extend([f"### {item_type}", "", format_metrics_table(summary), ""])
+        report_lines.extend(
+            [f"### {item_type}", "", format_metrics_table(summary, args.top_k), ""]
+        )
     if failures:
         report_lines.extend([f"## {final_method} 未命中题目", ""])
         for row in failures:

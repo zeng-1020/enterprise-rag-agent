@@ -200,8 +200,8 @@ def main() -> int:
         check(bool(ocr.get("pages_text")), f"文字版 PDF 应识别出文本页：{ocr}")
         check(isinstance(body.get("warnings"), list), f"warnings 应为列表：{body}")
         check(
-            body.get("ingest_hash") == body.get("doc_hash"),
-            f"纯文字 PDF 的 ingest_hash 应等于 doc_hash：{body}",
+            len(body.get("ingest_hash", "")) == 64 and body["ingest_hash"] != body["doc_hash"],
+            f"应区分原文件哈希和入库版本哈希：{body}",
         )
         print(f"[1/11] created     切块={body['chunk_count']} 耗时={body['elapsed_seconds']}s")
 

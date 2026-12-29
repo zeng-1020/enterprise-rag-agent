@@ -46,7 +46,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from langchain_core.messages import HumanMessage, SystemMessage  # noqa: E402
 
 from app.config import settings  # noqa: E402
-from app.core.hybrid import rrf_fuse  # noqa: E402
+from app.core.hybrid import rank_parent_chunks, rrf_fuse  # noqa: E402
 from app.core.llm import get_llm  # noqa: E402
 from app.core.rerank import get_rerank_client  # noqa: E402
 from app.core.retriever import get_retriever  # noqa: E402
@@ -175,27 +175,6 @@ def get_query(item: dict[str, Any]) -> str:
     return ""
 
 
-def rerank_fused(query: str, fused: list[dict[str, Any]], top_k: int) -> list[dict[str, Any]]:
-    reranker = get_rerank_client()
-    if not reranker.enabled or not fused:
-        return fused[:top_k]
-    documents = [
-        chunk.get("text") if isinstance(chunk.get("text"), str) else ""
-        for chunk in fused
-    ]
-    ranked = reranker.rerank(query, documents, top_n=top_k)
-    if not ranked:
-        return fused[:top_k]
-    results: list[dict[str, Any]] = []
-    for index, score in ranked:
-        item = dict(fused[index])
-        item["rrf_score"] = item.get("score")
-        item["rerank_score"] = round(score, 6)
-        item["score"] = round(score, 6)
-        results.append(item)
-    return results
-
-
 def retrieve(
     retriever,
     queries: list[str],
@@ -220,7 +199,7 @@ def retrieve(
             )
         )
     fused = rrf_fuse(result_lists, k=settings.rrf_k)
-    return rerank_fused(rerank_query, fused, top_k)
+    return rank_parent_chunks(rerank_query, fused, top_k)
 
 
 def doc_id_of(chunk: dict[str, Any]) -> str:
@@ -418,7 +397,7 @@ async def main_async(args: argparse.Namespace) -> int:
         "- `baseline_1`：原始问题；",
         "- `expansion_2`：原始问题 + 1 条 LLM 扩展查询；",
         "- `expansion_3`：原始问题 + 2 条 LLM 扩展查询；",
-        "- 每条查询分别做向量/BM25 召回，全部候选 RRF 融合后，用原始问题 Rerank。",
+        "- 每条查询分别做向量和 BM25 召回。候选经 RRF 融合，按原始问题精排，再选取不同父块。",
         "",
         format_table(summary),
     ]
