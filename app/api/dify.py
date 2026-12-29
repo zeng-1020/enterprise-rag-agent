@@ -15,7 +15,7 @@ Dify 在「知识库 → 连接外部知识库」中注册本服务后，会以�
 说明：
 - 本接口只做「检索」，答案生成与提示词由 Dify 负责；
   现有的 condense / evaluate / rewrite / generate 链路不会执行；
-- ``metadata_condition`` 字段当前接受但忽略（本服务没有元数据索引）；
+- ``metadata_condition`` 限定可过滤字段及操作，始终叠加部门和有效版本限制；
 - ``score`` 为余弦相似度裁剪到 ``[0, 1]``，用于 Dify 的阈值过滤。
 """
 
@@ -24,10 +24,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
 
 from app.config import settings
 from app.core.retriever import MAX_TOP_K, get_retriever
@@ -50,6 +51,43 @@ class RetrievalSetting(BaseModel):
     )
 
 
+MetadataValue = Annotated[str, Field(min_length=1, max_length=512)]
+
+
+class MetadataCondition(BaseModel):
+    """仅允许已知字符串字段。操作和值不匹配时明确拒绝请求。"""
+
+    model_config = ConfigDict(extra="forbid")
+    name: Literal["doc_id", "filename", "parent_id"]
+    comparison_operator: Literal["is", "in"]
+    value: MetadataValue | Annotated[list[MetadataValue], Field(min_length=1, max_length=50)]
+
+    @model_validator(mode="after")
+    def _validate_value(self) -> "MetadataCondition":
+        if (self.comparison_operator == "is") != isinstance(self.value, str):
+            raise ValueError("is 需要字符串，in 需要字符串数组")
+        return self
+
+    def as_filter(self) -> FieldCondition:
+        match = (
+            MatchValue(value=self.value)
+            if isinstance(self.value, str) else MatchAny(any=self.value)
+        )
+        return FieldCondition(key=self.name, match=match)
+
+
+class MetadataFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    logical_operator: Literal["and", "or"] = "and"
+    conditions: list[MetadataCondition] = Field(max_length=20)
+
+    def as_filter(self) -> Filter | None:
+        clauses = [c.as_filter() for c in self.conditions]
+        if not clauses:
+            return None
+        return Filter(must=clauses) if self.logical_operator == "and" else Filter(should=clauses)
+
+
 class DifyRetrievalRequest(BaseModel):
     """Dify 外部知识库检索请求。"""
 
@@ -64,9 +102,9 @@ class DifyRetrievalRequest(BaseModel):
         default_factory=RetrievalSetting,
         description="检索参数",
     )
-    metadata_condition: dict[str, Any] | None = Field(
+    metadata_condition: MetadataFilter | None = Field(
         default=None,
-        description="元数据过滤条件；当前接受但忽略",
+        description="按 doc_id、filename、parent_id 进行 is 或 in 过滤",
     )
 
     @field_validator("knowledge_id", "query")
@@ -108,21 +146,21 @@ def verify_dify_token(
 ) -> None:
     """校验 ``Authorization: Bearer <key>``。
 
-    ``DIFY_API_KEY`` 未配置时直接放行（本地联调）；配置后使用常量时间比较。
+    ``DIFY_API_KEY`` 未配置时拒绝访问。
     """
     expected = (
-        settings.dify_api_key.get_secret_value()
+        settings.dify_api_key.get_secret_value().strip()
         if settings.dify_api_key
         else ""
     )
     if not expected:
-        return
+        raise HTTPException(status_code=401, detail="未启用 Dify 检索")
 
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(status_code=401, detail="缺少 Bearer 凭证")
 
-    if not secrets.compare_digest(token.strip(), expected):
+    if not secrets.compare_digest(token.strip().encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="API Key 无效")
 
 
@@ -136,15 +174,20 @@ async def dify_retrieval(
     _: None = Depends(verify_dify_token),
 ) -> DifyRetrievalResponse:
     """按 ``knowledge_id``（部门）检索子块并转换为 Dify 记录格式。"""
-    retriever = get_retriever()
+    allowed = settings.dify_allowed_depts
+    if (settings.app_env == "prod" or allowed) and payload.knowledge_id not in allowed:
+        raise HTTPException(status_code=403, detail="当前服务未获该部门授权")
 
     try:
-        # 检索器是同步实现（Embedding + Qdrant 均阻塞），卸载到线程池
+        # 首次初始化也会访问 Qdrant，不能在事件循环中同步执行。
+        retriever = await asyncio.to_thread(get_retriever)
+        metadata = payload.metadata_condition
         chunks = await asyncio.to_thread(
             retriever.search,
             query=payload.query,
             dept_id=payload.knowledge_id,
             top_k=payload.retrieval_setting.top_k,
+            metadata_filter=metadata.as_filter() if metadata else None,
         )
     except ValueError:
         # 查询/部门参数问题通常来自调用方，直接回 400 便于 Dify 侧定位
@@ -189,6 +232,7 @@ async def dify_retrieval(
                     "parent_id": chunk.get("parent_id", ""),
                     "filename": title,
                     "indexed_at": chunk.get("indexed_at", ""),
+                    **{k: chunk[k] for k in ("page_start", "page_end", "chunk_type") if k in chunk},
                 },
             )
         )

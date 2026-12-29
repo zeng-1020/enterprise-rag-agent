@@ -28,6 +28,7 @@ from typing import Protocol
 import pymupdf
 import pymupdf4llm
 
+from app.core.chunking import PageSpan
 from app.core.pdf_parser import PDFParseError, open_pdf
 
 logger = logging.getLogger(__name__)
@@ -131,6 +132,8 @@ class OcrReport:
     pages: list[dict] = field(default_factory=list)
     avg_confidence: float | None = None
     elapsed_seconds: float = 0.0
+    # 仅供入库内部定位，避免将字符偏移暴露在上传接口。
+    page_spans: list[PageSpan] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {
@@ -439,10 +442,23 @@ def _extract(
 
     # 5) 按页序合并
     parts: list[str] = []
+    page_spans: list[PageSpan] = []
+    cursor = 0
+
+    def append_page(page: int, text: str, kind: str) -> None:
+        nonlocal cursor
+        if not text.strip():
+            return
+        if parts:
+            cursor += 2  # 与下方两个换行符的分隔保持一致
+        parts.append(text.strip())
+        page_spans.append(PageSpan(page, cursor, cursor + len(parts[-1]), kind))
+        cursor += len(parts[-1])
+
     for page_no in range(1, total + 1):
         if page_no in whole_text_by_page:
-            parts.append(OCR_PAGE_HEADING_TEMPLATE.format(page_no=page_no))
-            parts.append(whole_text_by_page[page_no])
+            heading = OCR_PAGE_HEADING_TEMPLATE.format(page_no=page_no)
+            append_page(page_no, heading + "\n\n" + whole_text_by_page[page_no], "ocr")
             continue
 
         kind = page_kinds.get(page_no, "blank")
@@ -451,9 +467,6 @@ def _extract(
             if not md:
                 # 版面解析偶发丢页时兜底用原始文本层
                 md = document[page_no - 1].get_text("text").strip()
-            if md:
-                parts.append(md)
-
             # 把文本页中图片区域的 OCR 文本追加到页面文本之后，
             # 不替换原文本，避免对数字文档重复识别正文。
             region_texts = region_text_by_page.get(page_no)
@@ -462,7 +475,8 @@ def _extract(
                     f"[图片 {index} OCR]\n{text}"
                     for index, text in enumerate(region_texts, start=1)
                 ]
-                parts.append("\n\n".join(blocks))
+                md = "\n\n".join([md, *blocks])
+            append_page(page_no, md, "mixed" if region_texts else "text")
         # blank 页跳过
 
     markdown = "\n\n".join(parts).strip()
@@ -493,6 +507,7 @@ def _extract(
         pages_failed=pages_failed,
         pages_region_ocr=sorted(region_text_by_page),
         pages=page_details,
+        page_spans=page_spans,
         avg_confidence=avg_conf,
         elapsed_seconds=round(time.perf_counter() - started, 3),
     )

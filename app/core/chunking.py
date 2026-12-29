@@ -16,30 +16,41 @@ from __future__ import annotations
 
 import hashlib
 import re
+from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
+from typing import NamedTuple
 
+from app.config import settings
 from app.core.tenant import normalize_dept_id
 
-# 子块目标长度（字符数）。约 200 字既能保证语义完整，又便于精确召回。
-CHILD_CHUNK_SIZE = 200
 
-# 相邻子块的重叠字符数，避免关键信息恰好被切断在块边界。
-CHILD_CHUNK_OVERLAP = 50
+class PageSpan(NamedTuple):
+    """拼接后的 Markdown 中一页对应的字符区间 [start, end)，页码从 1 起。"""
 
-# 滑动步长 = 块大小 - 重叠大小
-_CHILD_CHUNK_STEP = CHILD_CHUNK_SIZE - CHILD_CHUNK_OVERLAP
+    page: int
+    start: int
+    end: int
+    kind: str
+
 
 # Markdown ATX 标题：仅识别一级（#）和二级（##）标题；
 # 允许标题前最多 3 个空格，兼容常见的 Markdown 排版。
 _HEADING_PATTERN = re.compile(r"^ {0,3}(#{1,2})[ \t]+(.+?)[ \t]*$")
 
 
-def process_document(markdown_text: str, dept_id: str) -> list[dict]:
+def process_document(
+    markdown_text: str,
+    dept_id: str,
+    *,
+    page_spans: Sequence[PageSpan] = (),
+) -> list[dict]:
     """将 Markdown 文档切分为 Parent-Child 结构。
 
     Args:
         markdown_text: 已由 PDF 转换得到的 Markdown 文本。
         dept_id: 部门 ID，标准化（去空白、转小写）后写入每个子块的 payload，
             用于后续按部门隔离。
+        page_spans: 来自 PDF 解析器的真实页区间。纯文本调用不推测页码。
 
     Returns:
         子块字典列表。每个字典包含以下 payload：
@@ -68,10 +79,25 @@ def process_document(markdown_text: str, dept_id: str) -> list[dict]:
     # 数据入口统一标准化：避免 HR_dept / hr_dept 写入同一文档时被拆成两个租户
     normalized_dept_id = normalize_dept_id(dept_id)
 
-    if CHILD_CHUNK_SIZE <= 0:
-        raise ValueError("CHILD_CHUNK_SIZE 必须大于 0")
-    if not 0 <= CHILD_CHUNK_OVERLAP < CHILD_CHUNK_SIZE:
-        raise ValueError("CHILD_CHUNK_OVERLAP 必须大于等于 0 且小于 CHILD_CHUNK_SIZE")
+    size, overlap = settings.chunk_size, settings.chunk_overlap
+    if not 0 <= overlap < size:
+        raise ValueError("切块参数必须满足 0 <= CHUNK_OVERLAP < CHUNK_SIZE")
+    starts = [span.start for span in page_spans]
+    ends = [span.end for span in page_spans]
+
+    def page_range(start: int, end: int, prefix: str = "") -> dict:
+        first = bisect_right(ends, start)
+        stop = bisect_left(starts, end)
+        if first >= stop:
+            return {}
+        fields = {
+            prefix + "page_start": page_spans[first].page,
+            prefix + "page_end": page_spans[stop - 1].page,
+        }
+        if not prefix:
+            kinds = {p.kind for p in page_spans[first:stop]}
+            fields["chunk_type"] = kinds.pop() if len(kinds) == 1 else "mixed"
+        return fields
 
     # 第一步：按 Markdown 标题切分父块
     parent_blocks = _split_parent_blocks(markdown_text)
@@ -80,15 +106,20 @@ def process_document(markdown_text: str, dept_id: str) -> list[dict]:
 
     # 第二步：在每个父块内部按固定长度滑动切分子块
     results: list[dict] = []
+    cursor = 0
     for parent_index, parent_text in enumerate(parent_blocks):
+        # 父块仅去掉了首尾空白。单向寻找，避免重复段落被定位到前一页。
+        offset = markdown_text.index(parent_text, cursor)
+        cursor = offset + len(parent_text)
+        parent_pages = page_range(offset, cursor, "parent_")
         parent_id = _make_parent_id(
             dept_id=normalized_dept_id,
             parent_index=parent_index,
             parent_text=parent_text,
         )
 
-        for start in range(0, len(parent_text), _CHILD_CHUNK_STEP):
-            child_text = parent_text[start : start + CHILD_CHUNK_SIZE]
+        for start in range(0, len(parent_text), size - overlap):
+            child_text = parent_text[start : start + size]
 
             # 跳过纯空白子块，避免产生无意义的向量
             if not child_text.strip():
@@ -100,11 +131,13 @@ def process_document(markdown_text: str, dept_id: str) -> list[dict]:
                     "text": child_text,
                     "parent_id": parent_id,
                     "parent_text": parent_text,
+                    **parent_pages,
+                    **page_range(offset + start, offset + start + len(child_text)),
                 }
             )
 
             # 当前子块已覆盖到父块末尾，无需再生成完全被包含的冗余尾部块
-            if start + CHILD_CHUNK_SIZE >= len(parent_text):
+            if start + size >= len(parent_text):
                 break
 
     return results

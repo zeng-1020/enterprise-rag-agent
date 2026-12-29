@@ -33,11 +33,12 @@ from app.api.dify import router as dify_router
 from app.api.deps import get_agent_graph
 from app.api.documents import router as documents_router
 from app.config import settings
+from app.core.rerank import get_rerank_client
 from app.core.user_store import init_user_db
 
 logger = logging.getLogger(__name__)
 
-# 单文件交互控制台（原生 HTML + Tailwind CDN），与 API 同源，避免跨域
+# 单文件知识库工作台，与 API 同源。
 CONSOLE_FILE = Path(__file__).resolve().parent.parent / "index.html"
 
 # get_agent_graph 在这里一并导出，保持 `from app.main import get_agent_graph`
@@ -78,34 +79,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
-            # 连接已由上下文管理器关闭，这里只清理引用，防止误用已关闭的图
             app.state.agent_graph = None
+            if get_rerank_client.cache_info().currsize:
+                await asyncio.to_thread(get_rerank_client().close)
             logger.info("应用已关闭，Agent 图与检查点连接释放完成")
 
 
-app = FastAPI(
-    title=settings.app_name,
-    debug=settings.debug,
-    lifespan=lifespan,
-)
-
-# 登录鉴权：POST /api/auth/login（JWT）
-app.include_router(auth_router)
-
-# 业务路由：POST /api/chat（SSE）
-app.include_router(chat_router)
-
-# Dify 适配：POST /api/dify/retrieval（外部知识库检索）
-app.include_router(dify_router)
-
-# 开发调试页：GET /demo（浏览器端 SSE 联调）
-app.include_router(demo_router)
-
-# 文档管理：POST /api/docs/upload（PDF 解析 + 入库）
-app.include_router(documents_router)
+def create_app() -> FastAPI:
+    """按当前环境组装路由。仅开发、测试环境提供 API 文档和调试页面。"""
+    application = FastAPI(
+        title=settings.app_name,
+        debug=settings.debug,
+        lifespan=lifespan,
+        openapi_url=None if settings.app_env == "prod" else "/openapi.json",
+    )
+    for router in (auth_router, chat_router, dify_router, documents_router):
+        application.include_router(router)
+    if settings.app_env != "prod":
+        application.include_router(demo_router)
+    application.add_api_route("/", console, methods=["GET"], include_in_schema=False)
+    application.add_api_route("/health", health, methods=["GET"], tags=["运维"])
+    return application
 
 
-@app.get("/", include_in_schema=False)
 async def console() -> FileResponse:
     """返回单文件交互控制台。"""
     if not CONSOLE_FILE.is_file():
@@ -113,12 +109,19 @@ async def console() -> FileResponse:
     return FileResponse(CONSOLE_FILE, media_type="text/html")
 
 
-@app.get("/health", tags=["运维"])
 async def health(request: Request) -> dict[str, object]:
     """健康检查：确认服务与 Agent 图均已就绪。"""
+    ready = getattr(request.app.state, "agent_graph", None) is not None
+    if settings.app_env == "prod":
+        if not ready:
+            raise HTTPException(status_code=503, detail="服务尚未就绪")
+        return {"status": "ok", "agent_ready": True}
     return {
         "status": "ok",
         "app": settings.app_name,
         "env": settings.app_env,
-        "agent_ready": getattr(request.app.state, "agent_graph", None) is not None,
+        "agent_ready": ready,
     }
+
+
+app = create_app()

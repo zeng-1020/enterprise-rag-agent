@@ -29,11 +29,11 @@ class DocumentUpsertResult:
 
     Attributes:
         doc_id: 文档的稳定业务标识（同一文档的多个版本共用）。
-        doc_hash: 本次上传内容的哈希值。
+        doc_hash: 本次入库的版本指纹，对应上传响应的 ingest_hash。
         status:
             - ``created``: 首次入库；
             - ``updated``: 内容有变化，已软删除旧版本并写入新版本；
-            - ``unchanged``: 哈希与当前有效版本一致，未写入。
+            - ``unchanged``: 入库哈希与有效点数均匹配，未写入。
         written_points: 本次写入的分块（点）数量。
         deactivated_points: 被软删除（``is_active=False``）的旧版本分块数量。
     """
