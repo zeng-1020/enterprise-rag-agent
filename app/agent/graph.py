@@ -1,15 +1,16 @@
 """LangGraph 图组装与异步状态持久化。
 
 图结构：
-    START -> condense -> retrieve -> evaluate -> 条件路由
+    START -> summarize -> condense -> retrieve -> evaluate -> 条件路由
                                       ├─ YES                 -> generate -> END
-                                      ├─ NO 且 retry < 2     -> rewrite -> retrieve
-                                      └─ NO 且 retry >= 2    -> abstain -> END
+                                      ├─ NO 且可重试          -> rewrite -> retrieve
+                                      └─ 空库 / 耗尽 / 重复改写 -> abstain -> END
 
 其中：
-- ``condense`` 结合最近对话把追问补全成可独立检索的查询（只改检索查询）；
-- ``generate`` 内部的上下文预算分配与整块裁剪见 :mod:`app.agent.context`；
-- ``abstain`` 在检索重试耗尽时返回固定拒答文案，避免空回答。
+- ``summarize`` 把超出最近若干轮的早期对话滚动压缩为摘要；
+- ``condense`` 结合摘要与最近对话把追问补全成可独立检索的查询（只改检索查询）；
+- ``generate`` 使用全部检索父块与对话历史（摘要 + 最近轮次），不做 Token 裁剪；
+- ``abstain`` 在确认无候选、改写重复或重试耗尽时返回固定拒答文案。
 
 使用方式（由 FastAPI lifespan 托管连接）：
     from app.agent.graph import agent_graph_lifespan
@@ -52,6 +53,7 @@ from app.agent.nodes import (
     generate_node,
     retrieve_node,
     rewrite_node,
+    summarize_node,
 )
 from app.agent.state import AgentState
 
@@ -80,10 +82,15 @@ def route_after_evaluate(state: AgentState) -> str:
     Returns:
         - ``"generate"``: 资料相关，进入答案生成；
         - ``"rewrite"``: 不相关且仍有重试额度，重写查询后重新检索；
-        - ``"end"``: 不相关且重试耗尽，进入 ``abstain`` 节点返回固定拒答。
+        - ``"end"``: 确认无候选或重试耗尽，进入 ``abstain`` 节点返回固定拒答。
     """
     if state.get("is_relevant") == "YES":
         return "generate"
+
+    # 向量检索没有分数门槛。两路均成功但都没有有效候选时，换措辞无助于空库。
+    runs = state.get("retrieval_runs") or []
+    if runs and runs[-1].get("fused_hits") == 0:
+        return "end"
 
     if state.get("retry_count", 0) < MAX_RETRIES:
         return "rewrite"
@@ -119,6 +126,7 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
 
     builder = StateGraph(AgentState)
 
+    builder.add_node("summarize", summarize_node)
     builder.add_node("condense", condense_node)
     builder.add_node("retrieve", retrieve_node)
     builder.add_node("evaluate", evaluate_node)
@@ -126,7 +134,8 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
     builder.add_node("generate", generate_node)
     builder.add_node("abstain", abstain_node)
 
-    builder.add_edge(START, "condense")
+    builder.add_edge(START, "summarize")
+    builder.add_edge("summarize", "condense")
     builder.add_edge("condense", "retrieve")
     builder.add_edge("retrieve", "evaluate")
 
@@ -141,8 +150,11 @@ def build_agent_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
         },
     )
 
-    # 重写查询后回到检索节点，形成有限重试循环
-    builder.add_edge("rewrite", "retrieve")
+    builder.add_conditional_edges(
+        "rewrite",
+        lambda state: "abstain" if state.get("repeated_query") else "retrieve",
+        {"retrieve": "retrieve", "abstain": "abstain"},
+    )
     builder.add_edge("generate", END)
     builder.add_edge("abstain", END)
 

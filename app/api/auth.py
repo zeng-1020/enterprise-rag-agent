@@ -71,6 +71,7 @@ class CurrentUser(BaseModel):
     """已通过 Token 校验的当前用户。"""
 
     username: str = Field(description="用户名")
+    account_created_at: str = Field(default="", exclude=True)
     role: Role = Field(description="角色：admin / employee")
     dept_id: str | None = Field(
         default=None,
@@ -169,6 +170,7 @@ def create_access_token(
     username: str,
     role: Role,
     dept_id: str | None,
+    account_created_at: str,
     expires_minutes: int | None = None,
 ) -> str:
     """签发 JWT。
@@ -177,6 +179,7 @@ def create_access_token(
         username: 写入 ``sub`` 的用户名。
         role: ``admin`` 或 ``employee``。
         dept_id: 员工所属部门；管理员传 None。
+        account_created_at: 账号创建时间，区分同名重建账号。
         expires_minutes: 自定义有效期；默认读取 ``JWT_EXPIRE_MINUTES``。
     """
     now = datetime.now(timezone.utc)
@@ -185,6 +188,7 @@ def create_access_token(
     )
     payload = {
         "sub": username,
+        "account_created_at": account_created_at,
         "role": role,
         "dept_id": dept_id,
         "iat": now,
@@ -236,6 +240,7 @@ async def login(
         username=record_username,
         role=role,
         dept_id=dept_id,
+        account_created_at=user["created_at"],
     )
 
     logger.info(
@@ -271,6 +276,7 @@ def get_current_user(token: str | None = Depends(oauth2_scheme)) -> CurrentUser:
             token,
             settings.jwt_secret_key.get_secret_value(),
             algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp", "iat", "sub", "account_created_at"]},
         )
     except jwt.ExpiredSignatureError as exc:
         raise HTTPException(
@@ -308,7 +314,7 @@ def get_current_user(token: str | None = Depends(oauth2_scheme)) -> CurrentUser:
             detail="用户不存在或已被禁用",
             headers=_WWW_AUTHENTICATE,
         )
-    if record.get("role") != role:
+    if record.get("role") != role or record["created_at"] != payload["account_created_at"]:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="账号权限已变更，请重新登录",
@@ -346,7 +352,8 @@ def get_current_user(token: str | None = Depends(oauth2_scheme)) -> CurrentUser:
         normalized_dept = None
 
     return CurrentUser(
-        username=username.strip(),
+        username=record["username"],
+        account_created_at=record["created_at"],
         role=role,
         dept_id=normalized_dept,
     )

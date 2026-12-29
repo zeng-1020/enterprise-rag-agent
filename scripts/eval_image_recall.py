@@ -11,7 +11,7 @@
 
 说明：
 - 指标基于当前已入库的 OCR 结果，不会重新触发 OCR；
-- 图片区域 OCR 的文本不一定带页码，因此 page_hit 只作为辅助指标；
+- 关键词与页码只在标注的相关文档内核对。旧数据缺少结构化页码时才读取文本标记；
 - answer_keywords 必须来自图片内部，不能是正文也有的通用词，否则会高估图片召回。
 """
 
@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -38,9 +39,10 @@ from qdrant_client import QdrantClient  # noqa: E402
 from qdrant_client.http import models as qm  # noqa: E402
 
 from app.config import settings  # noqa: E402
-from app.core.hybrid import rrf_fuse  # noqa: E402
+from app.core.hybrid import rank_parent_chunks, rrf_fuse  # noqa: E402
 from app.core.rerank import get_rerank_client  # noqa: E402
 from app.core.retriever import get_retriever  # noqa: E402
+from app.core.tenant import normalize_dept_id  # noqa: E402
 
 DEFAULT_DATASET = PROJECT_ROOT / "data" / "图片题专用测试集.jsonl"
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "eval_reports"
@@ -78,7 +80,7 @@ def build_doc_aliases(retriever) -> dict[tuple[str, str], set[str]]:
 
 
 def resolve_docs(item: dict[str, Any], aliases) -> set[str]:
-    dept = str(item.get("dept_id") or "")
+    dept = normalize_dept_id(item["dept_id"]) if item.get("dept_id") else ""
     resolved: set[str] = set()
     for ref in item.get("relevant_doc_ids") or []:
         resolved.update(aliases.get((dept, str(ref)), set()))
@@ -87,7 +89,7 @@ def resolve_docs(item: dict[str, Any], aliases) -> set[str]:
 
 def normalize(text: str) -> str:
     """去掉空白并转小写，兼容 OCR 把 16% 识别成 16 % 的情况。"""
-    return re.sub(r"\s+", "", text).lower()
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
 def result_doc(chunk: dict[str, Any]) -> str:
@@ -108,10 +110,18 @@ def evidence_text(chunks: list[dict[str, Any]]) -> str:
 
 
 def page_hit(chunks: list[dict[str, Any]], pages: list[int]) -> bool:
-    """检查证据文本里是否出现相关页码标记。"""
+    """优先使用命中子块的物理页码，旧数据才按文本标记回退。"""
     if not pages:
         return False
-    text = evidence_text(chunks)
+    legacy = []
+    for chunk in chunks:
+        start, end = chunk.get("page_start"), chunk.get("page_end")
+        if type(start) is int and type(end) is int and 1 <= start <= end:
+            if any(start <= p <= end for p in pages):
+                return True
+        else:
+            legacy.append(chunk)
+    text = evidence_text(legacy)
     for page in pages:
         patterns = (
             rf"第\s*0*{page}\s*页",
@@ -121,27 +131,6 @@ def page_hit(chunks: list[dict[str, Any]], pages: list[int]) -> bool:
         if any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in patterns):
             return True
     return False
-
-
-def rerank_fused(query: str, fused: list[dict[str, Any]], top_k: int) -> list[dict[str, Any]]:
-    reranker = get_rerank_client()
-    if not reranker.enabled or not fused:
-        return fused[:top_k]
-    documents = [
-        chunk.get("text") if isinstance(chunk.get("text"), str) else ""
-        for chunk in fused
-    ]
-    ranked = reranker.rerank(query, documents, top_n=top_k)
-    if not ranked:
-        return fused[:top_k]
-    results: list[dict[str, Any]] = []
-    for index, score in ranked:
-        item = dict(fused[index])
-        item["rrf_score"] = item.get("score")
-        item["rerank_score"] = round(score, 6)
-        item["score"] = round(score, 6)
-        results.append(item)
-    return results
 
 
 def pct(value: float) -> str:
@@ -162,37 +151,31 @@ def build_doc_text_loader() -> Any:
         check_compatibility=False,
     )
     collection = f"{settings.qdrant_collection_prefix}_chunks"
-    cache: dict[tuple[str, str], str] = {}
+    cache: dict[tuple[str, str], set[str]] = {}
 
-    def load(dept_id: str, doc_id: str) -> str:
+    def load(dept_id: str, doc_id: str) -> set[str]:
         key = (dept_id, doc_id)
         if key in cache:
             return cache[key]
-        points, _ = client.scroll(
-            collection_name=collection,
-            scroll_filter=qm.Filter(
-                must=[
-                    qm.FieldCondition(
-                        key="dept_id", match=qm.MatchValue(value=dept_id)
-                    ),
-                    qm.FieldCondition(
-                        key="doc_id", match=qm.MatchValue(value=doc_id)
-                    ),
-                    qm.FieldCondition(
-                        key="is_active", match=qm.MatchValue(value=True)
-                    ),
-                ]
-            ),
-            limit=1000,
-            with_payload=True,
-        )
-        parts: list[str] = []
-        for point in points:
-            payload = point.payload or {}
-            text = payload.get("parent_text") or payload.get("text") or ""
-            if isinstance(text, str) and text:
-                parts.append(text)
-        cache[key] = "\n".join(parts)
+        scope = qm.Filter(must=[
+            qm.FieldCondition(key="dept_id", match=qm.MatchValue(value=dept_id)),
+            qm.FieldCondition(key="doc_id", match=qm.MatchValue(value=doc_id)),
+            qm.FieldCondition(key="is_active", match=qm.MatchValue(value=True)),
+        ])
+        parts: set[str] = set()
+        offset = None
+        while True:
+            points, offset = client.scroll(
+                collection_name=collection, scroll_filter=scope, offset=offset,
+                limit=1000, with_payload=["parent_text", "text"], with_vectors=False,
+            )
+            for point in points:
+                text = evidence_text([point.payload or {}])
+                if text:
+                    parts.add(normalize(text))
+            if offset is None:
+                break
+        cache[key] = parts
         return cache[key]
 
     return load
@@ -221,7 +204,7 @@ def main() -> int:
     rows: list[dict[str, Any]] = []
     for index, item in enumerate(answerable, start=1):
         item_id = str(item.get("id") or f"item-{index}")
-        dept_id = str(item.get("dept_id") or "")
+        dept_id = normalize_dept_id(item["dept_id"]) if item.get("dept_id") else ""
         question = str(item.get("question") or "").strip()
         relevant_docs = resolve_docs(item, aliases)
         keywords = [
@@ -236,15 +219,10 @@ def main() -> int:
             continue
 
         # OCR 全库覆盖：用于区分“检索没召回”与“OCR 根本没识别出来”
-        indexed_text = normalize(
-            "\n".join(
-                load_doc_text(dept_id, doc_id)
-                for doc_id in sorted(relevant_docs)
-            )
-        )
+        indexed_parts = set().union(*(load_doc_text(dept_id, doc_id) for doc_id in relevant_docs))
         norm_keywords = [normalize(keyword) for keyword in keywords]
         indexed_present = [
-            keyword for keyword in norm_keywords if keyword in indexed_text
+            keyword for keyword in norm_keywords if any(keyword in part for part in indexed_parts)
         ]
         indexed_any = bool(indexed_present)
         indexed_all = bool(norm_keywords) and len(indexed_present) == len(
@@ -253,7 +231,7 @@ def main() -> int:
         missing_from_index = [
             keyword
             for keyword, norm in zip(keywords, norm_keywords)
-            if norm not in indexed_text
+            if norm not in indexed_present
         ]
 
         vector_results = retriever.search(
@@ -270,10 +248,12 @@ def main() -> int:
         method_results = {
             "vector": vector_results,
             "bm25": bm25_results,
-            "hybrid_rrf": fused,
+            "hybrid_rrf": rank_parent_chunks(
+                question, fused, args.top_k, use_rerank=False
+            ),
         }
         if reranker.enabled:
-            method_results["hybrid_rerank"] = rerank_fused(
+            method_results["hybrid_rerank"] = rank_parent_chunks(
                 question, fused, args.top_k
             )
 
@@ -293,21 +273,22 @@ def main() -> int:
 
         for method, results in method_results.items():
             top = results[: args.top_k]
-            text = normalize(evidence_text(top))
-            present = [keyword for keyword in norm_keywords if keyword in text]
+            evidence = [chunk for chunk in top if result_doc(chunk) in relevant_docs]
+            parts = {normalize(evidence_text([chunk])) for chunk in evidence}
+            present = [k for k in norm_keywords if any(k in part for part in parts)]
             all_keywords = bool(norm_keywords) and len(present) == len(norm_keywords)
             any_keyword = bool(present)
-            doc_hit = any(result_doc(chunk) in relevant_docs for chunk in top)
+            doc_hit = bool(evidence)
             row["methods"][method] = {
                 "doc_hit": doc_hit,
                 "any_keyword": any_keyword,
                 "all_keywords": all_keywords,
                 "doc_and_evidence": doc_hit and all_keywords,
-                "page_hit": page_hit(top, pages),
+                "page_hit": page_hit(evidence, pages),
                 "missing_keywords": [
                     keyword
                     for keyword, norm in zip(keywords, norm_keywords)
-                    if norm not in text
+                    if norm not in present
                 ],
                 "top_docs": [result_doc(chunk) for chunk in top],
             }

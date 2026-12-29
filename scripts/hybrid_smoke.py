@@ -16,6 +16,7 @@
 用法：
     .\\.venv\\Scripts\\python.exe scripts\\hybrid_smoke.py
     .\\.venv\\Scripts\\python.exe scripts\\hybrid_smoke.py --dept-id 法务部 --query "合同审批流程"
+    .\\.venv\\Scripts\\python.exe scripts\\hybrid_smoke.py --local-only
 """
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -34,7 +36,8 @@ if str(ROOT) not in sys.path:
 os.chdir(ROOT)
 
 from app.config import settings  # noqa: E402
-from app.core.hybrid import hybrid_search, rrf_fuse  # noqa: E402
+from app.core.bm25 import BM25Index  # noqa: E402
+from app.core.hybrid import hybrid_search, parent_context_text, rrf_fuse  # noqa: E402
 from app.core.rerank import RerankClient, get_rerank_client  # noqa: E402
 from app.core.retriever import get_retriever  # noqa: E402
 
@@ -60,6 +63,7 @@ def _check_rrf() -> list[Check]:
     c = {"dept_id": "d", "doc_id": "3", "parent_id": "p3", "text": "gamma"}
 
     fused = rrf_fuse([[a, b, c], [c, a, b]], k=60)
+    repeated = rrf_fuse([[a, a, b, c], [c, a, b]], k=60)
     scores = [item["score"] for item in fused]
 
     return [
@@ -83,6 +87,24 @@ def _check_rrf() -> list[Check]:
             all("rrf_score" in item for item in fused),
             "",
         ),
+        ("RRF：单路重复子块只计一次排名", repeated == fused, ""),
+    ]
+
+
+def _check_bm25() -> list[Check]:
+    single = BM25Index([{"text": "唯一流程编号 A123"}])
+    index = BM25Index([{"text": "合同编号 A123"}, {"text": "合同编号 B456"}])
+    exact = index.search("Ａ１２３ A123")
+    return [
+        ("BM25：单分块知识库也能精确命中", bool(single.search("A123")), ""),
+        ("BM25：全库共有词仍然可以命中", len(index.search("合同")) == 2, ""),
+        (
+            "BM25：全角编号、大小写与重复查询词归一",
+            [item["text"] for item in exact] == ["合同编号 A123"]
+            and exact == index.search("a123"),
+            f"实际 {exact}",
+        ),
+        ("BM25：完全无匹配的关键词返回空列表", not index.search("C789"), ""),
     ]
 
 
@@ -113,6 +135,9 @@ def _check_hybrid_orchestration() -> list[Check]:
     a = _chunk("a", "alpha")
     b = _chunk("b", "beta")
     c = _chunk("c", "gamma")
+    sibling = dict(a, text="alpha continuation")
+    different_document = dict(b, parent_id=a["parent_id"])
+    legacy = {"dept_id": "d", "doc_id": "old", "text": "old child"}
 
     class FakeRetriever:
         def __init__(
@@ -128,6 +153,9 @@ def _check_hybrid_orchestration() -> list[Check]:
             self._vector_error = vector_error
             self._bm25_error = bm25_error
 
+        def view_revision(self, dept_id: str) -> int:
+            return 0
+
         def search(self, query: str, dept_id: str, top_k: int) -> list[dict[str, Any]]:
             if self._vector_error:
                 raise RuntimeError("mock vector failure")
@@ -141,42 +169,49 @@ def _check_hybrid_orchestration() -> list[Check]:
             return list(self._bm25)
 
     class FakeReranker:
-        def __init__(self, *, enabled: bool = True, returns_none: bool = False) -> None:
+        def __init__(
+            self,
+            *,
+            enabled: bool = True,
+            scores: list[tuple[int, float]] | None = None,
+        ) -> None:
             self.enabled = enabled
-            self._returns_none = returns_none
+            self.scores = scores
             self.documents: list[str] | None = None
+            self.top_n = 0
 
         def rerank(
             self, query: str, documents: list[str], top_n: int
         ) -> list[tuple[int, float]] | None:
             self.documents = list(documents)
-            if self._returns_none:
-                return None
-            return [(1, 0.99), (2, 0.5)]
+            self.top_n = top_n
+            return self.scores[:top_n] if self.scores else None
 
     original_retriever = hybrid_module.get_retriever
     original_rerank = hybrid_module.get_rerank_client
     checks: list[Check] = []
 
     def run(
-        retriever: FakeRetriever, reranker: FakeReranker
+        retriever: FakeRetriever,
+        reranker: FakeReranker,
+        top_k: int | None = None,
     ) -> list[dict[str, Any]]:
         hybrid_module.get_retriever = lambda: retriever  # type: ignore[assignment]
         hybrid_module.get_rerank_client = lambda: reranker  # type: ignore[assignment]
         try:
-            return hybrid_search("query", "d")
+            return hybrid_search("query", "d", top_k)
         finally:
             hybrid_module.get_retriever = original_retriever  # type: ignore[assignment]
             hybrid_module.get_rerank_client = original_rerank  # type: ignore[assignment]
 
     # 场景 1：两路召回 + 精排，结果按精排分数排序并携带两种分数
-    reranker = FakeReranker()
-    results = run(FakeRetriever(vector_results=[a, b, c], bm25_results=[c]), reranker)
+    reranker = FakeReranker(scores=[(1, 0.99), (2, 0.5), (0, 0.1)])
+    results = run(FakeRetriever(vector_results=[a, b, c], bm25_results=[c]), reranker, top_k=3)
     checks.extend(
         [
             (
                 "混合检索：精排结果按 rerank 分数重排",
-                [item["doc_id"] for item in results] == ["a", "b"],
+                [item["doc_id"] for item in results] == ["a", "b", "c"],
                 f"实际 {[item['doc_id'] for item in results]}",
             ),
             (
@@ -225,7 +260,8 @@ def _check_hybrid_orchestration() -> list[Check]:
     # 场景 4：存在候选但精排返回 None 时，回退到 RRF 顺序
     results = run(
         FakeRetriever(vector_results=[a, b], bm25_results=[a]),
-        FakeReranker(returns_none=True),
+        FakeReranker(),
+        top_k=2,
     )
     checks.append(
         (
@@ -236,10 +272,44 @@ def _check_hybrid_orchestration() -> list[Check]:
         )
     )
 
+    # 同一父块的子块靠前时，后面的父块仍可占用剩余名额。
+    blank = {"dept_id": "d", "doc_id": "blank", "text": "   "}
+    retriever = FakeRetriever(
+        vector_results=[a, blank, sibling, different_document, legacy]
+    )
+    results = run(retriever, FakeReranker(enabled=False), top_k=3)
+    checks.append(
+        (
+            "混合检索：同父块合并，跨文档的同名父块及历史子块可保留",
+            [item["doc_id"] for item in results] == ["a", "b", "old"]
+            and parent_context_text(results[-1]) == "old child",
+            f"实际 {results}",
+        )
+    )
+    reranker = FakeReranker(scores=[(1, 0.99), (0, 0.9), (2, 0.8), (3, 0.7)])
+    results = run(retriever, reranker, top_k=2)
+    checks.append(
+        (
+            "混合检索：精排保留每个父块得分最高的子块",
+            reranker.top_n == 3
+            and [item["text"] for item in results] == ["alpha continuation", "beta"],
+            f"实际请求 {reranker.top_n} 条，返回 {results}",
+        )
+    )
+    results = run(retriever, FakeReranker(scores=[(1, 0.99), (0, 0.9)]), top_k=2)
+    checks.append(
+        (
+            "混合检索：精排结果不足时回退到完整的 RRF 父块排序",
+            [item["text"] for item in results] == ["alpha", "beta"]
+            and all("rerank_score" not in item for item in results),
+            f"实际 {results}",
+        )
+    )
+
     return checks
 
 
-def _check_rerank(monkeypatch_target: Callable[[Any], None]) -> list[Check]:
+def _check_rerank() -> list[Check]:
     """本地 mock HTTP，验证 Rerank 响应解析与异常降级。"""
     checks: list[Check] = []
 
@@ -255,6 +325,8 @@ def _check_rerank(monkeypatch_target: Callable[[Any], None]) -> list[Check]:
     # 正常响应：索引越界、重复索引、缺失分数都应被过滤
     body = {
         "results": [
+            {"index": 0, "relevance_score": "NaN"},
+            {"index": 1, "relevance_score": "Infinity"},
             {"index": 2, "relevance_score": 0.9},
             {"index": 0, "relevance_score": 0.3},
             {"index": 9, "relevance_score": 99.0},  # 越界，应过滤
@@ -269,8 +341,9 @@ def _check_rerank(monkeypatch_target: Callable[[Any], None]) -> list[Check]:
         captured["json"] = kwargs.get("json")
         return _FakeResponse(body)
 
-    monkeypatch_target(fake_post)
-    ranked = client.rerank("query", ["doc-a", "doc-b", "doc-c"], top_n=2)
+    with patch.object(client, "_transport") as transport:
+        transport.return_value.post.side_effect = fake_post
+        ranked = client.rerank("query", ["doc-a", "doc-b", "doc-c"], top_n=2)
 
     checks.append(
         (
@@ -291,8 +364,9 @@ def _check_rerank(monkeypatch_target: Callable[[Any], None]) -> list[Check]:
     def failing_post(url: str, **kwargs: Any) -> _FakeResponse:
         raise RuntimeError("mock network error")
 
-    monkeypatch_target(failing_post)
-    failed = client.rerank("query", ["doc-a", "doc-b"], top_n=2)
+    with patch.object(client, "_transport") as transport:
+        transport.return_value.post.side_effect = failing_post
+        failed = client.rerank("query", ["doc-a", "doc-b"], top_n=2)
 
     checks.append(
         (
@@ -317,23 +391,7 @@ def _check_rerank(monkeypatch_target: Callable[[Any], None]) -> list[Check]:
     return checks
 
 
-def main() -> int:
-    _configure_stdout()
-
-    parser = argparse.ArgumentParser(description="混合检索冒烟测试")
-    parser.add_argument("--dept-id", default="hr_dept")
-    parser.add_argument("--query", default="出差住宿标准是多少？")
-    parser.add_argument(
-        "--missing-dept",
-        default="__no_such_dept__",
-        help="用于验证租户隔离的空部门 ID",
-    )
-    args = parser.parse_args()
-
-    # 本地 mock 场景会主动制造异常，屏蔽 SDK 日志避免刷屏；
-    # 检查结果由脚本自己打印。
-    logging.disable(logging.CRITICAL)
-
+def _check_live(args: argparse.Namespace) -> list[Check]:
     checks: list[Check] = []
     retriever = get_retriever()
 
@@ -487,20 +545,32 @@ def main() -> int:
         )
     )
 
+    return checks
+
+
+def main() -> int:
+    _configure_stdout()
+
+    parser = argparse.ArgumentParser(description="混合检索冒烟测试")
+    parser.add_argument("--dept-id", default="hr_dept")
+    parser.add_argument("--query", default="出差住宿标准是多少？")
+    parser.add_argument(
+        "--missing-dept",
+        default="__no_such_dept__",
+        help="用于验证租户隔离的空部门 ID",
+    )
+    parser.add_argument("--local-only", action="store_true", help="只运行离线检查")
+    args = parser.parse_args()
+
+    # 本地 mock 场景会主动制造异常，由脚本汇总检查结果。
+    logging.disable(logging.CRITICAL)
+
+    checks = [] if args.local_only else _check_live(args)
+    checks.extend(_check_bm25())
     checks.extend(_check_rrf())
     checks.extend(_check_hybrid_orchestration())
 
-    import app.core.rerank as rerank_module
-
-    original_post = rerank_module.httpx.post
-
-    def monkeypatch_post(fake: Callable[..., Any]) -> None:
-        rerank_module.httpx.post = fake  # type: ignore[assignment]
-
-    try:
-        checks.extend(_check_rerank(monkeypatch_post))
-    finally:
-        rerank_module.httpx.post = original_post  # type: ignore[assignment]
+    checks.extend(_check_rerank())
 
     print("-" * 72)
     failed = [(name, detail) for name, ok, detail in checks if not ok]

@@ -105,7 +105,7 @@ try {
         } else {
             $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
             if (-not $pythonCmd) {
-                Fail "未找到 Python，请先安装 Python 3.10+ 并加入 PATH。"
+                Fail "未找到 Python，请先安装 Python 3.12+ 并加入 PATH。"
             }
             & $pythonCmd.Source -m venv $venvDir
         }
@@ -173,7 +173,7 @@ try {
     Write-Host "全部服务已就绪。" -ForegroundColor Green
     Write-Host "  控制台   : http://127.0.0.1:$Port/"
     Write-Host "  健康检查 : http://127.0.0.1:$Port/health"
-    Write-Host "  API 文档 : http://127.0.0.1:$Port/docs"
+    Write-Host "  API 文档（仅开发和测试） http://127.0.0.1:$Port/docs"
     Write-Host "  运行日志 : tools\uvicorn.out.log / tools\uvicorn.err.log"
     Write-Host "服务在后台运行，关闭本窗口不会停止服务。" -ForegroundColor DarkGray
 } catch {

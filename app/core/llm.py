@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from langchain_openai import ChatOpenAI
 
@@ -33,6 +34,10 @@ def get_llm() -> ChatOpenAI:
             "请在 .env 中填写 LLM_API_KEY 后重启服务。"
         )
 
+    extra_body = None
+    if (urlsplit(settings.llm_base_url).hostname == "api.deepseek.com"
+            and settings.deepseek_thinking != "auto"):
+        extra_body = {"thinking": {"type": settings.deepseek_thinking}}
     llm = ChatOpenAI(
         model=settings.llm_model,
         api_key=settings.llm_api_key.get_secret_value(),
@@ -41,6 +46,7 @@ def get_llm() -> ChatOpenAI:
         max_tokens=settings.llm_max_tokens,
         timeout=settings.llm_timeout,
         max_retries=2,
+        extra_body=extra_body,
     )
 
     logger.info(

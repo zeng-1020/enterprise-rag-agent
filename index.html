@@ -3,1947 +3,903 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>企业知识库 · 卷宗调阅</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@500;600;700&display=swap" rel="stylesheet">
-  <script src="https://cdn.tailwindcss.com"></script>
+  <title>企业知识库</title>
   <script>
-    tailwind.config = {
-      darkMode: "class",
-      theme: {
-        extend: {
-          colors: {
-            paper: "var(--paper)",
-            "paper-2": "var(--paper-2)",
-            "paper-3": "var(--paper-3)",
-            ink: "var(--ink)",
-            "ink-soft": "var(--ink-soft)",
-            archive: "var(--archive)",
-            rule: "var(--rule)",
-            "rule-strong": "var(--rule-strong)",
-            seal: "var(--seal)",
-            "seal-text": "var(--seal-text)",
-            "seal-tint": "var(--seal-tint)"
-          },
-          fontFamily: {
-            serif: ['"Noto Serif SC"', '"Songti SC"', '"SimSun"', "serif"],
-            sans: ['"Noto Sans SC"', '"Source Han Sans SC"', '"Microsoft YaHei"', "system-ui", "sans-serif"],
-            mono: ['"IBM Plex Mono"', '"Noto Sans Mono"', '"Cascadia Mono"', "Consolas", "monospace"]
-          },
-          borderRadius: { archival: "2px" }
-        }
-      }
-    };
-  </script>
-  <script>
-    // 在首屏渲染前确定主题，避免浅色页面闪一下再变深色
     (function () {
+      let theme;
       try {
-        const stored = localStorage.getItem("theme");
-        const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-        if (stored === "dark" || (!stored && prefersDark)) {
-          document.documentElement.classList.add("dark");
-        }
-      } catch (err) {
-        // 隐私模式下 localStorage 不可用，按系统偏好由 Tailwind 的媒体查询处理
+        theme = localStorage.getItem("theme");
+      } catch (error) {
+        // 无法读取主题设置时，仍可采用系统主题。
+      }
+      if (theme === "dark" || (!theme && matchMedia("(prefers-color-scheme: dark)").matches)) {
+        document.documentElement.classList.add("dark");
       }
     })();
   </script>
   <style>
     :root {
-      --paper: #F6F3EC;
-      --paper-2: #EFEADF;
-      --paper-3: #E5DDCD;
-      --surface: #FBF8F1;
-      --ink: #1C1A17;
-      --ink-soft: #46413A;
-      --archive: #655F55;
-      --rule: rgba(28, 26, 23, 0.16);
-      --rule-strong: rgba(28, 26, 23, 0.34);
-      --seal: #C2402A;
-      --seal-text: #A93A25;
-      --seal-hover: #A93A25;
-      --seal-tint: rgba(194, 64, 42, 0.10);
-      --field: rgba(28, 26, 23, 0.045);
-      --focus: #1C1A17;
-      --shadow: 0 22px 48px -30px rgba(28, 26, 23, 0.42);
-      --shadow-soft: 0 12px 30px -24px rgba(28, 26, 23, 0.34);
-      --grain: rgba(28, 26, 23, 0.025);
-    }
-    html.dark {
-      --paper: #1A1714;
-      --paper-2: #221E1A;
-      --paper-3: #2B2620;
-      --surface: #1F1B17;
-      --ink: #EDE9E0;
-      --ink-soft: #CFC8BB;
-      --archive: #A69E92;
-      --rule: rgba(237, 233, 224, 0.14);
-      --rule-strong: rgba(237, 233, 224, 0.30);
-      --seal: #C2402A;
-      --seal-text: #E8927B;
-      --seal-hover: #D4553E;
-      --seal-tint: rgba(194, 64, 42, 0.18);
-      --field: rgba(237, 233, 224, 0.05);
-      --focus: #EDE9E0;
-      --shadow: 0 26px 56px -28px rgba(0, 0, 0, 0.78);
-      --shadow-soft: 0 16px 36px -24px rgba(0, 0, 0, 0.66);
-      --grain: rgba(237, 233, 224, 0.022);
-    }
-    html {
       color-scheme: light;
+      --background: #fcfcfa;
+      --surface: #fff;
+      --sidebar: #f2f4ef;
+      --hover: #edf0eb;
+      --text: #222b25;
+      --muted: #59645b;
+      --line: #dce2d9;
+      --line-strong: #b4bfb3;
+      --accent: #2e644a;
+      --accent-hover: #23553d;
+      --accent-text: #2e6348;
+      --accent-soft: #e3eee5;
+      --on-accent: #fff;
+      --danger: #9d3936;
+      --danger-soft: #fbefed;
+      --shadow: 0 12px 40px rgb(35 53 40 / 10%);
+      --font: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
     }
-    html.dark {
+
+    :root.dark {
       color-scheme: dark;
+      --background: #1b211d;
+      --surface: #242c26;
+      --sidebar: #202721;
+      --hover: #333d35;
+      --text: #e7eee7;
+      --muted: #b2beb3;
+      --line: #39453b;
+      --line-strong: #68776a;
+      --accent: #a5cbb0;
+      --accent-hover: #b8d7c0;
+      --accent-text: #b0d9bc;
+      --accent-soft: #2d4335;
+      --on-accent: #17271c;
+      --danger: #ffaaa2;
+      --danger-soft: #482e2a;
+      --shadow: 0 12px 40px rgb(0 0 0 / 30%);
     }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
     body {
-      background-color: var(--paper);
-      background-image:
-        radial-gradient(1100px 520px at 8% -12%, var(--paper-2), transparent 62%),
-        radial-gradient(900px 480px at 104% 108%, var(--paper-2), transparent 58%);
-      color: var(--ink);
-      font-feature-settings: "kern" 1, "liga" 1;
-      text-rendering: optimizeLegibility;
+      margin: 0;
+      color: var(--text);
+      background: var(--background);
+      font: 14px/1.55 var(--font);
     }
-    #appBody {
+
+    h1, h2, h3, p, dl, dd { margin: 0; }
+    button, input, select, textarea { color: inherit; font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; opacity: .58; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible,
+    select:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
+      outline: 2px solid var(--accent-text);
+      outline-offset: 3px;
+    }
+
+    .hidden { display: none !important; }
+    .flex { display: flex; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .app-shell {
+      display: grid;
+      grid-template-columns: 256px minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+      grid-template-areas:
+        "sidebar toolbar"
+        "sidebar main";
       height: 100vh;
       height: 100dvh;
     }
-    ::selection {
-      background: var(--seal);
-      color: #F6F3EC;
-    }
-    :focus {
-      outline: none;
-    }
-    :focus-visible {
-      outline: 2px solid var(--focus);
-      outline-offset: 3px;
-    }
-    .scrollbar-thin {
-      scrollbar-width: thin;
-      scrollbar-color: var(--rule-strong) transparent;
-    }
-    .scrollbar-thin::-webkit-scrollbar {
-      width: 6px;
-      height: 6px;
-    }
-    .scrollbar-thin::-webkit-scrollbar-track {
-      background: transparent;
-    }
-    .scrollbar-thin::-webkit-scrollbar-thumb {
-      background: var(--rule-strong);
-      border-radius: 0;
-    }
-    .scrollbar-thin::-webkit-scrollbar-thumb:hover {
-      background: var(--archive);
-    }
 
-    /* ---------- 卷宗版式基础 ---------- */
-    .stamp {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 38px;
-      height: 38px;
-      flex: 0 0 auto;
-      border: 1px solid var(--rule-strong);
-      background: var(--surface);
-      box-shadow: inset 0 0 0 3px var(--paper), inset 0 0 0 4px var(--rule);
-      color: var(--ink);
-      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
-      font-size: 19px;
-      font-weight: 700;
-      line-height: 1;
-      letter-spacing: 0.04em;
-    }
-    .mono-label {
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      line-height: 1.5;
-      color: var(--archive);
-      letter-spacing: 0.02em;
-    }
-    .section-head {
+    .app-shell[aria-hidden="true"] { visibility: hidden; }
+
+    .sidebar {
+      grid-area: sidebar;
       display: flex;
-      align-items: baseline;
-      gap: 10px;
-      padding-bottom: 9px;
-      margin-bottom: 14px;
-      border-bottom: 1px solid var(--rule);
-    }
-    .section-head .section-num,
-    .section-head .mono-label {
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      color: var(--archive);
-      letter-spacing: 0.02em;
-    }
-    .section-head .section-num {
-      color: var(--seal-text);
-    }
-    .section-head .section-title {
-      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
-      font-size: 16px;
-      font-weight: 600;
-      color: var(--ink);
+      flex-direction: column;
+      gap: 24px;
+      min-height: 0;
+      padding: 22px 16px 16px;
+      overflow: auto;
+      background: var(--sidebar);
+      border-right: 1px solid var(--line);
     }
 
-    /* ---------- 按钮：方角、细边、无阴影 ---------- */
+    .brand, .user-badge, .toolbar-actions, .toolbar-title,
+    .sidebar-foot, .modal-title, .modal-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand {
+      padding: 0 6px;
+      font-size: 16px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 34px;
+      height: 34px;
+      flex: none;
+      color: var(--on-accent);
+      background: var(--accent);
+      border-radius: 9px;
+    }
+
+    .book-icon {
+      position: relative;
+      display: inline-block;
+      width: 20px;
+      height: 17px;
+      flex: none;
+      border: 1.5px solid;
+      border-radius: 3px;
+    }
+
+    .book-icon::before, .book-icon::after {
+      position: absolute;
+      content: "";
+    }
+
+    .book-icon::before {
+      inset: 0 auto 0 8px;
+      border-left: 1.5px solid;
+    }
+
+    .book-icon::after {
+      top: 4px;
+      right: 2px;
+      width: 4px;
+      height: 5px;
+      border-top: 1px solid;
+      border-bottom: 1px solid;
+    }
+
+    .sidebar-nav { display: grid; gap: 3px; }
+
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
-      min-height: 36px;
-      padding: 8px 12px;
-      border: 1px solid var(--rule-strong);
-      border-radius: 2px;
+      gap: 7px;
+      min-height: 38px;
+      padding: 7px 12px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      color: var(--text);
       background: transparent;
-      color: var(--ink);
-      font-size: 13px;
-      font-weight: 500;
-      line-height: 1.2;
-      white-space: nowrap;
-      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
-      cursor: pointer;
-    }
-    .btn:hover {
-      background: var(--field);
-    }
-    .btn:active {
-      transform: translateY(1px);
-    }
-    .btn-small {
-      min-height: 32px;
-      padding: 6px 10px;
-      font-size: 12px;
-    }
-    .btn-icon {
-      width: 36px;
-      height: 36px;
-      min-height: 0;
-      padding: 0;
-    }
-    .btn-primary {
-      background: var(--ink);
-      border-color: var(--ink);
-      color: var(--paper);
-      box-shadow: 0 1px 0 var(--rule-strong);
-    }
-    .btn-primary:hover {
-      background: var(--ink-soft);
-      border-color: var(--ink-soft);
-    }
-    .btn-seal {
-      background: var(--seal);
-      border-color: var(--seal);
-      color: #F6F3EC;
-      box-shadow: 0 1px 0 var(--rule-strong);
-    }
-    .btn-seal:hover {
-      background: var(--seal-hover);
-      border-color: var(--seal-hover);
-    }
-    .btn-quiet {
-      border-color: transparent;
-      color: var(--ink-soft);
-    }
-    .btn-quiet:hover {
-      background: var(--field);
-      color: var(--ink);
-    }
-    .btn-danger-ghost {
-      border-color: transparent;
-      color: var(--seal-text);
-    }
-    .btn-danger-ghost:hover {
-      background: var(--seal-tint);
-    }
-    .btn:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-      transform: none;
+      font-weight: 600;
+      text-decoration: none;
     }
 
-    /* ---------- 表单 ---------- */
+    .btn:not(:disabled):hover { background: var(--hover); }
+    .btn-primary { background: var(--accent); color: var(--on-accent); }
+    .btn-primary:not(:disabled):hover { background: var(--accent-hover); }
+    .btn-danger, .btn-danger-ghost { color: var(--danger); }
+    .btn-danger { background: var(--danger-soft); }
+    .btn-danger:not(:disabled):hover, .btn-danger-ghost:not(:disabled):hover { background: var(--danger-soft); }
+    .btn-secondary { border-color: var(--line); }
+    .btn-small { min-height: 34px; padding: 5px 9px; font-size: 13px; }
+    .btn-icon { width: 38px; padding: 0; }
+    .btn svg { width: 17px; height: 17px; flex: none; }
+    .text-btn { padding-inline: 0; color: var(--accent-text); }
+
+    .nav-item {
+      min-height: 42px;
+      justify-content: flex-start;
+      padding-inline: 12px;
+    }
+
+    .nav-item.active, .nav-item.active:hover {
+      background: var(--accent-soft);
+      color: var(--accent-text);
+    }
+
+    .nav-icon {
+      position: relative;
+      display: inline-block;
+      width: 15px;
+      height: 13px;
+      margin-inline: 2px 5px;
+      border: 1.5px solid;
+      border-radius: 3px;
+      opacity: .85;
+    }
+
+    .nav-icon.chat::after {
+      content: "";
+      position: absolute;
+      left: 2px;
+      bottom: -4px;
+      height: 4px;
+      border-left: 1.5px solid;
+    }
+
+    .nav-icon.folder { height: 12px; margin-top: 2px; }
+    .nav-icon.folder::before {
+      content: "";
+      position: absolute;
+      top: -4px;
+      left: -1.5px;
+      width: 7px;
+      height: 4px;
+      background: var(--sidebar);
+      border: 1.5px solid;
+      border-bottom: 0;
+      border-radius: 2px 2px 0 0;
+    }
+
+    .nav-icon.people { height: 7px; margin-top: 7px; border-radius: 6px 6px 3px 3px; }
+    .nav-icon.people::before {
+      content: "";
+      position: absolute;
+      left: 3px;
+      top: -9px;
+      width: 6px;
+      height: 6px;
+      border: 1.5px solid;
+      border-radius: 50%;
+    }
+
+    .sidebar-section { padding-inline: 6px; }
+    .section-title { margin-bottom: 9px; font-size: 13px; font-weight: 650; }
+    .sidebar-note { margin-top: 8px; color: var(--muted); font-size: 12px; }
+    .dept-value { overflow-wrap: anywhere; font-weight: 600; }
+    .dept-create { flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+    .dept-create input { flex-basis: 100%; }
+    .dept-create .btn-primary { margin-left: auto; }
+
     .field {
       width: 100%;
       min-height: 40px;
-      padding: 10px 12px;
-      border: 1px solid var(--rule-strong);
-      border-radius: 2px;
+      padding: 8px 10px;
       background: var(--surface);
-      color: var(--ink);
-      font-size: 14px;
-      line-height: 1.4;
-      transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+      border: 1px solid var(--line-strong);
+      border-radius: 8px;
     }
-    .field::placeholder {
-      color: var(--archive);
-      opacity: 1;
-    }
-    .field:hover {
-      background: var(--paper-2);
-    }
-    .field:focus {
-      border-color: var(--ink);
+
+    .field::placeholder, textarea::placeholder { color: var(--muted); }
+    .field.is-invalid { border-color: var(--danger); }
+    .field:disabled { opacity: .64; }
+
+    .drop-zone {
+      display: grid;
+      justify-items: center;
+      gap: 5px;
+      width: 100%;
+      padding: 13px 10px;
       background: var(--surface);
-      box-shadow: 0 0 0 3px var(--seal-tint);
+      border: 1px dashed var(--line-strong);
+      border-radius: 10px;
     }
-    .field:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-      background: var(--paper-2);
+
+    .drop-zone:hover, .drop-zone.is-dragging {
+      border-color: var(--accent-text);
+      background: var(--accent-soft);
     }
-    .field.is-invalid {
-      border-color: var(--seal);
-      box-shadow: 0 0 0 3px var(--seal-tint);
-    }
-    .field-select {
-      width: auto;
-      min-height: 32px;
-      padding: 7px 10px;
-      background: var(--surface);
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-    }
-    .field-inline {
-      width: 9rem;
-      min-height: 32px;
-      padding: 7px 10px;
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+
+    .drop-zone[aria-disabled="true"] { opacity: .6; cursor: default; }
+
+    .upload-title { color: var(--accent-text); font-weight: 650; }
+    .upload-note { color: var(--muted); font-size: 12px; }
+    .upload-result { margin-top: 8px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; white-space: pre-line; }
+    .upload-result:empty { display: none; }
+    .upload-result.is-success { color: var(--accent-text); }
+    .upload-result.is-error, .note-error { color: var(--danger); }
+    .note-error { font-size: 13px; overflow-wrap: anywhere; }
+    .dept-error { margin-top: 9px; flex-wrap: wrap; align-items: baseline; gap: 3px; }
+    .dept-error .text-btn { color: var(--danger); }
+
+    .sidebar-foot {
+      margin-top: auto;
+      padding: 12px 6px 0;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
       font-size: 12px;
     }
 
-    /* ---------- 待归档卷宗 ---------- */
-    .drop-zone {
-      position: relative;
-      display: block;
-      padding: 20px;
-      border: 1px solid var(--rule-strong);
-      border-radius: 2px;
-      background: linear-gradient(180deg, var(--surface), var(--paper-2));
-      cursor: pointer;
-      transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+    .conn-dot {
+      width: 7px;
+      height: 7px;
+      flex: none;
+      background: var(--line-strong);
+      border-radius: 50%;
     }
-    .drop-zone::before {
-      content: "";
-      position: absolute;
-      inset: 6px;
-      border: 1px solid var(--rule);
-      pointer-events: none;
-      transition: border-color 120ms ease;
-    }
-    .drop-zone:hover,
-    .drop-zone:focus-visible {
-      background: var(--paper-3);
-      border-color: var(--ink);
-    }
-    .drop-zone:hover::before,
-    .drop-zone:focus-visible::before {
-      border-color: var(--rule-strong);
-    }
-    .drop-zone.is-dragging {
-      background: var(--paper-3);
-      border-color: var(--seal);
-      box-shadow: 0 0 0 3px var(--seal-tint);
-    }
-    .drop-zone.is-dragging::before {
-      border-color: var(--seal);
-    }
-    .drop-zone-head {
+
+    .conn-dot.is-online { background: var(--accent-text); }
+    .conn-dot.is-offline { background: var(--danger); }
+    .conn-text.is-offline { color: var(--danger); }
+
+    .toolbar {
+      grid-area: toolbar;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      color: var(--archive);
-    }
-    .drop-zone-title {
-      display: block;
-      margin-top: 16px;
-      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
-      font-size: 16px;
-      font-weight: 600;
-      line-height: 1.4;
-      color: var(--ink);
-    }
-    .drop-zone-note {
-      display: block;
-      margin-top: 6px;
-      font-size: 12px;
-      line-height: 1.7;
-      color: var(--archive);
-    }
-    .upload-result {
-      margin-top: 12px;
-      padding: 9px 12px;
-      border: 1px solid var(--rule);
-      border-left: 3px solid var(--archive);
-      border-radius: 2px;
-      background: var(--paper-2);
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      line-height: 1.7;
-      color: var(--archive);
-      white-space: pre-line;
-      overflow-wrap: anywhere;
-      transition: border-color 160ms ease, color 160ms ease, background-color 160ms ease;
-    }
-    .upload-result.is-idle {
-      color: var(--archive);
-      border-left-color: var(--archive);
-    }
-    .upload-result.is-uploading {
-      color: var(--ink-soft);
-      border-left-color: var(--ink-soft);
+      min-width: 0;
+      min-height: 67px;
+      padding: 10px 24px;
       background: var(--surface);
-    }
-    .upload-result.is-success {
-      color: var(--ink);
-      border-left-color: var(--ink);
-      background: var(--surface);
-    }
-    .upload-result.is-error {
-      color: var(--seal-text);
-      border-left-color: var(--seal);
-      background: var(--seal-tint);
+      border-bottom: 1px solid var(--line);
     }
 
-    /* ---------- 当前部门：印章红页边标记 ---------- */
-    .dept-block {
-      border-left: 2px solid var(--seal);
-      padding-left: 14px;
-    }
-    .dept-id {
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 18px;
-      font-weight: 500;
-      line-height: 1.4;
-      color: var(--seal-text);
-      word-break: break-all;
-    }
-    .note-error {
-      padding-left: 10px;
-      border-left: 1px solid var(--seal);
-      font-size: 12px;
-      line-height: 1.7;
-      color: var(--seal-text);
-    }
-
-    /* ---------- 状态与空态 ---------- */
-    .status-bar {
-      border-bottom: 1px solid var(--rule);
-      background: var(--paper-2);
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      color: var(--archive);
-    }
-    .status-square {
-      width: 6px;
-      height: 6px;
-      flex: 0 0 auto;
-      background: var(--seal);
-      animation: status-pulse 1.8s ease-in-out infinite;
-    }
-    .empty-dossier {
-      position: relative;
-      width: 100%;
-      max-width: 470px;
-      padding: 30px 32px 28px;
+    .toolbar-title { min-width: 0; }
+    .toolbar-title h1 { flex: none; font-size: 16px; }
+    .toolbar-dept {
+      min-width: 0;
+      padding: 3px 8px;
       overflow: hidden;
-      border: 1px solid var(--rule);
-      background: var(--surface);
-      box-shadow: var(--shadow);
-    }
-    .empty-dossier::before {
-      content: "";
-      position: absolute;
-      top: -1px;
-      left: -1px;
-      width: 76px;
-      height: 3px;
-      background: var(--seal);
-    }
-    .empty-dossier::after {
-      content: "卷" / "";
-      position: absolute;
-      right: 14px;
-      bottom: -18px;
-      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
-      font-size: 104px;
-      font-weight: 700;
-      line-height: 1;
-      color: var(--paper-2);
-      opacity: 0.9;
-      pointer-events: none;
-    }
-    .empty-dossier > * {
-      position: relative;
-      z-index: 1;
-    }
-    .empty-rule {
-      width: 36px;
-      height: 1px;
-      margin-bottom: 16px;
-      background: var(--rule-strong);
-    }
-    .empty-title {
-      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
-      font-size: 24px;
-      font-weight: 600;
-      line-height: 1.3;
-      color: var(--ink);
-    }
-    .empty-hint {
-      margin-top: 10px;
-      font-size: 14px;
-      line-height: 1.8;
-      color: var(--ink-soft);
-    }
-    .empty-entry {
-      margin-top: 18px;
-      padding: 0 0 3px;
-      border: 0;
-      border-bottom: 1px solid var(--seal);
-      background: transparent;
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
+      border-radius: 6px;
+      background: var(--sidebar);
+      color: var(--muted);
       font-size: 12px;
-      color: var(--ink);
-      cursor: pointer;
-    }
-    .empty-entry:hover {
-      color: var(--seal-text);
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
-    /* ---------- 消息：提问为签条，答复为正文 ---------- */
-    .msg-row {
-      display: flex;
-      width: 100%;
-      max-width: 820px;
-      margin-left: auto;
-      margin-right: auto;
+    .toolbar-actions { flex: none; gap: 7px; }
+    .mobile-tools { display: none; }
+    .theme-sun, .dark .theme-moon { display: none; }
+    .dark .theme-sun { display: block; }
+
+    .user-badge { gap: 8px; min-width: 0; padding-left: 10px; border-left: 1px solid var(--line); }
+    .user-icon {
+      display: grid;
+      width: 30px;
+      height: 30px;
+      flex: none;
+      place-items: center;
+      border-radius: 50%;
+      background: var(--accent-soft);
+      color: var(--accent-text);
+      font-weight: 650;
     }
-    .msg-row.is-user {
-      justify-content: flex-end;
+    .user-copy { min-width: 0; }
+    .user-copy p { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .user-name { font-size: 13px; font-weight: 650; }
+    .user-role { color: var(--muted); font-size: 12px; }
+
+    .chat-panel {
+      grid-area: main;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      min-width: 0;
+      min-height: 0;
     }
-    .msg-wrap {
+
+    .status-bar { grid-row: 1; align-items: center; gap: 7px; padding: 8px 20px; color: var(--muted); font-size: 13px; }
+    .status-dot { width: 6px; height: 6px; background: var(--accent-text); border-radius: 50%; }
+    .conversation { position: relative; grid-row: 2; min-width: 0; min-height: 0; }
+
+    .empty-state {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      overflow: auto;
+      padding: 24px 20px;
+    }
+
+    .welcome { width: min(100%, 560px); }
+    .welcome-mark {
+      display: grid;
+      place-items: center;
+      width: 50px;
+      height: 50px;
+      margin-bottom: 17px;
+      color: var(--accent-text);
+      background: var(--accent-soft);
+      border-radius: 14px;
+    }
+
+    .welcome-title { font-size: clamp(24px, 3.2vw, 36px); line-height: 1.25; font-weight: 700; }
+    .welcome-hint { margin-top: 9px; color: var(--muted); line-height: 1.7; }
+
+    .suggestions { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 22px; }
+    .suggestion {
+      justify-content: space-between;
+      min-height: 48px;
+      border-color: var(--line);
+      background: var(--surface);
+      font-weight: 500;
+      text-align: left;
+    }
+    .suggestion span { flex: none; color: var(--accent-text); }
+
+    .messages {
       display: flex;
       flex-direction: column;
-      min-width: 0;
-      max-width: 100%;
-    }
-    .msg-row.is-user .msg-wrap {
-      align-items: flex-end;
-    }
-    .msg-bubble {
-      max-width: 100%;
-      font-size: 15px;
-      line-height: 1.8;
-      word-break: break-word;
-    }
-    .msg-bubble.is-user {
-      max-width: 640px;
-      padding: 11px 15px;
-      border: 1px solid var(--rule);
-      border-radius: 2px;
-      background: var(--paper-2);
-      box-shadow: var(--shadow-soft);
-    }
-    .msg-bubble.is-ai {
-      width: 100%;
-      padding: 2px 0 2px 18px;
-      border-left: 1px solid var(--rule-strong);
-    }
-    .msg-bubble.is-user::before,
-    .msg-bubble.is-ai::before {
-      display: block;
-      margin-bottom: 7px;
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 11px;
-      line-height: 1.5;
-      letter-spacing: 0.08em;
-      color: var(--archive);
-    }
-    .msg-bubble.is-user::before {
-      content: "提问";
-    }
-    .msg-bubble.is-ai::before {
-      content: "答复";
-    }
-    .msg-content.is-placeholder {
-      color: var(--archive);
-    }
-    .msg-meta {
-      width: 100%;
-      margin-top: 6px;
-      opacity: 0.55;
-      transition: opacity 160ms ease;
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 11px;
-      line-height: 1.6;
-      color: var(--archive);
-    }
-    .group:hover > .msg-meta,
-    .group:focus-within > .msg-meta {
-      opacity: 1;
-    }
-    @media (hover: none) {
-      .msg-meta {
-        opacity: 1;
-      }
-    }
-    .msg-error {
-      max-width: 820px;
-      padding: 10px 14px;
-      border: 1px solid var(--seal);
-      border-left-width: 3px;
-      border-radius: 2px;
-      background: var(--seal-tint);
-      font-size: 14px;
-      line-height: 1.7;
-      color: var(--seal-text);
+      height: 100%;
+      gap: 22px;
+      padding: 25px max(20px, calc((100% - 760px) / 2));
+      overflow: auto;
+      overflow-anchor: none;
     }
 
-    /* ---------- Markdown ---------- */
-    .md-body {
-      line-height: 1.8;
-    }
-    .md-h {
-      margin: 22px 0 9px;
-      font-family: "Noto Serif SC", "Songti SC", "SimSun", serif;
-      font-size: 17px;
-      font-weight: 600;
-      line-height: 1.4;
-      color: var(--ink);
-    }
-    .md-body > .md-h:first-child {
-      margin-top: 0;
-    }
-    .md-p {
-      margin: 0 0 14px;
-    }
-    .md-p:last-child {
-      margin-bottom: 0;
-    }
-    .md-ul {
-      margin: 0 0 14px;
-      padding-left: 20px;
-      list-style: disc;
-    }
-    .md-ol {
-      margin: 0 0 14px;
-      padding-left: 20px;
-      list-style: decimal;
-    }
-    .md-ul li,
-    .md-ol li {
-      margin: 7px 0;
-    }
-    .md-ul li::marker,
-    .md-ol li::marker {
-      color: var(--archive);
-    }
-    .md-quote {
-      margin: 0 0 14px;
-      padding-left: 12px;
-      border-left: 2px solid var(--rule-strong);
-      color: var(--ink-soft);
-    }
-    .md-code {
-      margin: 0 0 14px;
-      padding: 12px 14px;
-      overflow-x: auto;
-      border: 1px solid var(--rule);
-      background: var(--paper-2);
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      line-height: 1.7;
-    }
-    .md-strong {
-      font-weight: 700;
-      color: var(--ink);
-    }
-    .md-code-inline {
-      padding: 1px 4px;
-      border: 1px solid var(--rule);
-      border-radius: 2px;
-      background: var(--paper-2);
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-    }
+    .msg-row { display: flex; }
+    .msg-row.is-user { justify-content: flex-end; }
+    .msg-wrap { min-width: 0; max-width: 100%; }
+    .msg-row.is-user .msg-wrap { max-width: 85%; }
+    .msg-author { margin: 0 0 5px 2px; color: var(--muted); font-size: 12px; font-weight: 600; }
+    .msg-row.is-user .msg-author { margin-right: 2px; text-align: right; }
+    .msg-bubble { overflow-wrap: anywhere; font-size: 15px; line-height: 1.75; }
+    .msg-bubble.is-user { padding: 10px 14px; border-radius: 12px; background: var(--accent-soft); }
+    .msg-bubble.is-ai { padding: 0 2px; }
+    .whitespace-pre-wrap { white-space: pre-wrap; }
+    .msg-content.is-placeholder, .msg-meta { color: var(--muted); }
+    .msg-meta { margin-top: 10px; font-size: 12px; overflow-wrap: anywhere; }
+    .msg-error { padding: 10px 12px; border-radius: 8px; color: var(--danger); background: var(--danger-soft); }
+    .typing::after { content: " ···"; color: var(--accent-text); }
 
-    /* ---------- 引用系统：全篇唯一的强调 ---------- */
-    .citation {
-      display: inline;
-      position: relative;
-      top: -0.42em;
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      line-height: 1;
-      font-weight: 500;
-      color: var(--seal-text);
-      white-space: nowrap;
-      cursor: pointer;
-      vertical-align: baseline;
-    }
-    .citation:hover {
-      text-decoration: underline;
-      text-underline-offset: 2px;
-    }
-    .doc-link {
-      color: var(--ink);
-      border-bottom: 1px solid var(--seal);
-      cursor: pointer;
-    }
-    .doc-link:hover {
-      color: var(--seal-text);
-    }
+    .md-h { margin: 16px 0 7px; font-size: 1.13em; line-height: 1.4; }
+    .md-h:first-child { margin-top: 0; }
+    .md-p, .md-ul, .md-ol, .md-quote, .md-code { margin: 0 0 10px; }
+    .md-body > :last-child { margin-bottom: 0; }
+    .md-ul, .md-ol { padding-inline-start: 24px; }
+    .md-quote { padding-inline-start: 12px; border-left: 3px solid var(--line-strong); color: var(--muted); }
+    .md-code, .md-code-inline { background: var(--sidebar); border-radius: 4px; }
+    .md-code { overflow: auto; padding: 10px; }
+    .md-code-inline { padding: 2px 4px; }
+    .citation, .doc-link { color: var(--accent-text); cursor: pointer; }
+    .citation { margin-inline-start: 2px; font-size: .78em; font-weight: 650; }
+    .doc-link { text-underline-offset: 3px; }
+    .citation:hover, .doc-link:hover { text-decoration: underline; }
+    .citation-target { background: var(--accent-soft); }
+    .source-panel { margin: 12px 2px 0; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+    .source-panel summary { width: fit-content; color: var(--accent-text); cursor: pointer; font-weight: 600; }
+    .source-panel article { margin-top: 9px; border-left: 2px solid var(--line-strong); padding: 2px 11px; }
+    .source-panel p { margin: 4px 0 0; color: var(--muted); white-space: pre-wrap; }
+    .source-warning, .citation.unmapped { color: var(--danger); }
+    .citation.unmapped { cursor: help; }
 
-    .typing::after {
-      content: "▍";
-      margin-left: 2px;
-      color: var(--seal-text);
-      animation: blink 1s steps(2, start) infinite;
-    }
-
-    /* ---------- 输入区 ---------- */
-    .composer {
-      border-top: 1px solid var(--rule);
-      background: var(--paper);
-    }
+    .composer { grid-row: 3; padding: 12px 20px 16px; }
     .composer-inner {
       display: flex;
       align-items: flex-end;
-      gap: 12px;
-      max-width: 820px;
-      margin: 0 auto;
-      padding: 4px 6px 4px 16px;
-      border: 1px solid var(--rule-strong);
-      border-radius: 2px;
+      gap: 8px;
+      max-width: 760px;
+      margin: auto;
+      padding: 7px;
+      border: 1px solid var(--line-strong);
+      border-radius: 13px;
       background: var(--surface);
-      box-shadow: var(--shadow-soft);
-      transition: border-color 120ms ease, box-shadow 120ms ease;
     }
+
     .composer-inner:focus-within {
-      border-color: var(--ink);
-      box-shadow: 0 0 0 3px var(--seal-tint), var(--shadow-soft);
+      border-color: var(--accent-text);
+      box-shadow: 0 0 0 2px var(--accent-soft);
     }
-    .composer-inner textarea {
-      min-height: 48px;
-      max-height: 144px;
+
+    .composer textarea {
+      display: block;
+      width: 100%;
       min-width: 0;
-      flex: 1;
-      padding: 11px 0;
+      min-height: 40px;
+      max-height: 144px;
+      padding: 9px 8px;
       border: 0;
       background: transparent;
-      color: var(--ink);
-      font-size: 15px;
-      line-height: 1.7;
       resize: none;
-      outline: none;
-    }
-    .composer-inner textarea::placeholder {
-      color: var(--archive);
-      opacity: 1;
     }
 
-    /* ---------- 弹层 ---------- */
+    .composer textarea:focus-visible { outline: none; }
+    .composer .btn { min-height: 40px; flex: none; }
+    .composer-hint { margin: 6px auto 0; max-width: 760px; color: var(--muted); font-size: 12px; text-align: center; }
+
     .overlay {
-      background: rgba(28, 26, 23, 0.38);
-      -webkit-backdrop-filter: blur(3px);
-      backdrop-filter: blur(3px);
-      animation: overlay-in 160ms ease-out both;
+      position: fixed;
+      inset: 0;
+      z-index: 2;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgb(24 36 28 / 32%);
     }
-    html.dark .overlay {
-      background: rgba(8, 7, 6, 0.72);
-    }
-    .modal-sheet {
-      position: relative;
-      border: 1px solid var(--rule-strong);
-      border-radius: 2px;
+
+    #moveModal { z-index: 3; }
+    #confirmModal { z-index: 4; }
+    #loginModal { z-index: 5; background: var(--sidebar); }
+
+    .modal-sheet, .login-sheet {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      max-width: 820px;
+      max-height: 90vh;
+      max-height: 90dvh;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 14px;
       background: var(--surface);
       box-shadow: var(--shadow);
-      animation: modal-in 180ms ease-out both;
-    }
-    .modal-sheet::before,
-    .login-sheet::before {
-      content: "";
-      position: absolute;
-      top: 0;
-      left: 0;
-      z-index: 2;
-      width: 72px;
-      height: 3px;
-      background: var(--seal);
-      pointer-events: none;
-    }
-    .modal-head {
-      border-bottom: 1px solid var(--rule-strong);
-      background: var(--paper-2);
-    }
-    .modal-foot {
-      border-top: 1px solid var(--rule);
-      background: var(--paper-2);
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      line-height: 1.7;
-      color: var(--archive);
     }
 
-    /* ---------- 目录表格 ---------- */
-    .ledger {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13px;
-    }
-    .ledger th {
-      position: sticky;
-      top: 0;
-      z-index: 1;
-      padding: 11px 12px;
-      border-bottom: 1px solid var(--rule-strong);
-      background: var(--paper-2);
-      color: var(--archive);
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 11px;
-      font-weight: 500;
-      letter-spacing: 0.04em;
-      text-align: left;
-    }
-    .ledger td {
-      padding: 12px;
-      border-bottom: 1px solid var(--rule);
-      color: var(--ink-soft);
-      vertical-align: top;
-    }
-    .ledger tbody tr:hover td {
-      background: var(--paper-2);
-    }
-    .ledger tbody tr:last-child td {
-      border-bottom: 0;
-    }
-    .table-empty {
-      padding: 60px 16px !important;
-      text-align: center;
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      color: var(--archive);
-    }
-    .table-empty.is-error {
-      color: var(--seal-text);
-    }
-    .ledger-name {
-      font-weight: 500;
-      color: var(--ink);
-      word-break: break-word;
-      overflow-wrap: anywhere;
-    }
-    .ledger-sub {
-      margin-top: 4px;
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 11px;
-      color: var(--archive);
-      word-break: break-word;
-      overflow-wrap: anywhere;
-    }
-    .ledger-num {
-      text-align: right;
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      font-variant-numeric: tabular-nums;
-      color: var(--ink-soft);
-    }
-    .ledger-hash {
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 11px;
-      color: var(--archive);
-    }
-    .ledger-time {
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 11px;
-      color: var(--archive);
-      white-space: nowrap;
-    }
-    .ledger-actions {
-      text-align: right;
-    }
-    .ledger-actionbox {
-      display: flex;
-      justify-content: flex-end;
-      gap: 4px;
-    }
-    .ledger-name-line {
+    .modal-head {
       display: flex;
       align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .ledger-mono-name {
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--ink);
-      word-break: break-word;
-      overflow-wrap: anywhere;
-    }
-    .ledger-mono {
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      color: var(--ink-soft);
-      word-break: break-word;
-      overflow-wrap: anywhere;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 15px 18px;
+      border-bottom: 1px solid var(--line);
     }
 
-    /* ---------- 提示条与连接状态 ---------- */
-    .toast {
-      position: fixed;
-      bottom: 24px;
-      left: 50%;
-      z-index: 70;
-      max-width: min(440px, calc(100vw - 32px));
-      padding: 11px 16px;
-      transform: translateX(-50%);
-      border: 1px solid var(--rule-strong);
-      border-radius: 2px;
-      background: var(--ink);
-      color: var(--paper);
-      box-shadow: var(--shadow);
-      font-size: 13px;
-      line-height: 1.6;
-      pointer-events: none;
-      animation: toast-in 180ms ease-out both;
-    }
-    .toast.is-error {
-      background: var(--seal);
-      border-color: var(--seal-hover);
-      color: #F6F3EC;
-    }
-    .toast.is-success {
-      background: var(--ink);
-      color: var(--paper);
-    }
-    .conn-dot {
-      display: inline-block;
-      width: 6px;
-      height: 6px;
-      flex: 0 0 auto;
-      background: var(--archive);
-    }
-    .conn-dot.is-online {
-      background: var(--ink);
-      animation: conn-pulse 2.4s ease-out infinite;
-    }
-    .conn-dot.is-offline {
-      background: var(--seal);
-    }
-    .conn-text {
-      font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-      font-size: 12px;
-      color: var(--archive);
-    }
-    .conn-text.is-online {
-      color: var(--ink-soft);
-    }
-    .conn-text.is-offline {
-      color: var(--seal-text);
-    }
+    .modal-title { flex-wrap: wrap; }
+    .modal-title h2, .compact-sheet h2 { font-size: 18px; }
+    .modal-actions { gap: 5px; }
+    .modal-subtle, .modal-count, .modal-foot { color: var(--muted); font-size: 13px; }
+    .modal-subtle { overflow-wrap: anywhere; }
+    .modal-foot { padding: 10px 18px; border-top: 1px solid var(--line); }
+    .modal-alert { padding: 8px 18px; background: var(--danger-soft); }
+    .modal-scroll { min-height: 0; flex: 1; overflow: auto; }
 
-    /* ---------- 登录 ---------- */
-    .login-sheet {
-      position: relative;
-      border: 1px solid var(--rule-strong);
-      border-radius: 2px;
-      background: var(--surface);
-      box-shadow: var(--shadow);
-      animation: modal-in 200ms ease-out both;
-    }
-    .login-sheet > div:first-child,
-    .login-sheet > div:last-child {
-      background: var(--paper-2);
-    }
+    .ledger { width: 100%; border-collapse: collapse; text-align: left; }
+    .ledger th, .ledger td { padding: 10px 14px; vertical-align: top; border-bottom: 1px solid var(--line); }
+    .ledger th { background: var(--sidebar); color: var(--muted); font-size: 12px; font-weight: 650; }
+    .ledger td { overflow-wrap: anywhere; }
+    .ledger td.table-empty { padding: 25px 14px; color: var(--muted); text-align: center; }
+    .ledger td.table-empty.is-error { color: var(--danger); }
+    .ledger-name, .ledger-mono-name { font-weight: 650; }
+    .ledger-actionbox { display: flex; flex-wrap: wrap; gap: 3px; }
+    .ledger-time, .ledger-tag { color: var(--muted); font-size: 13px; }
+    .ledger-name-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px; }
+    .ledger-actions { min-width: 126px; }
+    .doc-details { margin-top: 3px; color: var(--muted); font-size: 12px; }
+    .doc-details dt { font-weight: 600; margin-top: 3px; }
+    .doc-details summary { width: fit-content; cursor: pointer; }
+
+    .add-user { padding: 14px 18px; border-bottom: 1px solid var(--line); }
+    .add-user-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; gap: 8px; }
+    .form-label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
+    .form-label .field { font-weight: 400; }
+    .add-user .note-error { margin-top: 8px; }
+
+    .compact-sheet { max-width: 405px; gap: 11px; padding: 20px; overflow: auto; }
+    .compact-sheet .modal-actions { justify-content: flex-end; margin-top: 7px; }
+    .confirm-hint { padding: 8px 10px; border-radius: 6px; background: var(--sidebar); }
+    .login-sheet { max-width: 392px; padding: 28px; overflow: auto; }
+    .login-title { margin: 15px 0 4px; font-size: 22px; }
+    .login-form { display: grid; gap: 13px; margin-top: 20px; }
+    .login-form .btn { margin-top: 4px; }
     .auth-loading {
       position: fixed;
       inset: 0;
-      z-index: 75;
-      background-color: var(--paper);
-      background-image: radial-gradient(720px 360px at 50% 0%, var(--paper-2), transparent 70%);
-    }
-    .auth-spinner {
-      width: 14px;
-      height: 14px;
-      border: 2px solid var(--rule);
-      border-top-color: var(--seal);
-      border-radius: 50%;
-      animation: spin 900ms linear infinite;
-    }
-
-    /* ---------- 动效：仅一次编排入场 + 引用响应 ---------- */
-    @keyframes blink {
-      50% { opacity: 0; }
-    }
-    @keyframes spin {
-      to { transform: rotate(360deg); }
-    }
-    @keyframes sheet-in {
-      from { opacity: 0; transform: translateY(4px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    @keyframes overlay-in {
-      from { opacity: 0; }
-      to { opacity: 1; }
-    }
-    @keyframes modal-in {
-      from { opacity: 0; transform: translateY(6px) scale(0.994); }
-      to { opacity: 1; transform: translateY(0) scale(1); }
-    }
-    @keyframes toast-in {
-      from { opacity: 0; transform: translate(-50%, 8px); }
-      to { opacity: 1; transform: translate(-50%, 0); }
-    }
-    @keyframes status-pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.35; }
-    }
-    @keyframes conn-pulse {
-      0% { box-shadow: 0 0 0 0 var(--rule); }
-      70%, 100% { box-shadow: 0 0 0 5px transparent; }
-    }
-    #appShell {
-      animation: sheet-in 260ms ease-out both;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      #appShell,
-      .overlay,
-      .modal-sheet,
-      .login-sheet,
-      .toast {
-        animation: none;
-      }
-      .typing::after,
-      .auth-spinner,
-      .status-square,
-      .conn-dot.is-online {
-        animation: none;
-      }
-      .btn:active {
-        transform: none;
-      }
-    }
-
-    /* ---------- 统一视觉层：页眉、工作区、响应式 ---------- */
-    .app-header {
-      position: relative;
-      z-index: 20;
-      background: var(--paper);
-      box-shadow: 0 1px 0 var(--rule);
-    }
-    .app-header::after {
-      content: "";
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 76px;
-      height: 2px;
-      background: var(--seal);
-      pointer-events: none;
-    }
-    .app-header .brand-title {
-      font-size: 18px;
-      letter-spacing: 0.06em;
-    }
-    .app-header .brand-subtitle {
-      letter-spacing: 0.01em;
-    }
-    .header-actions.header-actions {
-      display: flex;
-      flex-wrap: wrap;
+      z-index: 6;
       align-items: center;
-      justify-content: flex-end;
-      gap: 8px;
+      justify-content: center;
+      background: var(--background);
+      color: var(--muted);
     }
-    .library-panel.library-panel {
-      background: var(--paper);
-    }
-    .chat-panel.chat-panel {
-      background-color: var(--paper);
-      background-image:
-        repeating-linear-gradient(to bottom, transparent 0 31px, var(--grain) 31px 32px),
-        radial-gradient(760px 420px at 50% -10%, var(--paper-2), transparent 68%);
-    }
-    .composer-hint {
-      line-height: 1.6;
-      letter-spacing: 0.01em;
-    }
-    #statusText {
-      min-width: 0;
+
+    .toast {
+      position: fixed;
+      z-index: 7;
+      right: 16px;
+      bottom: 16px;
+      max-width: min(380px, calc(100vw - 32px));
+      padding: 11px 14px;
       overflow-wrap: anywhere;
-    }
-    .citation:focus-visible,
-    .doc-link:focus-visible {
-      outline-offset: 1px;
-    }
-
-    /* 手机/平板：问答优先，卷宗室下置；整页可滚动，避免上下区域互相挤压 */
-    @media (max-width: 1023px) {
-      .workspace.workspace {
-        overflow-y: auto;
-        overflow-x: hidden;
-        overscroll-behavior: contain;
-        -webkit-overflow-scrolling: touch;
-      }
-      .workspace > .chat-panel {
-        order: 1;
-        flex: 0 0 auto;
-        height: 72vh;
-        min-height: 72vh;
-        height: 72dvh;
-        min-height: 72dvh;
-      }
-      .workspace > .library-panel {
-        order: 2;
-        border-top: 1px solid var(--rule);
-        border-bottom: 0;
-      }
-      .library-panel.library-panel {
-        padding: 16px;
-      }
-      .btn-small,
-      .field-select,
-      .field-inline {
-        min-height: 36px;
-      }
-    }
-    @media (min-width: 1024px) {
-      .workspace.workspace {
-        overflow: hidden;
-      }
-      .workspace > .chat-panel {
-        order: 0;
-        flex: 1 1 0%;
-        height: auto;
-        min-height: 0;
-      }
-      .workspace > .library-panel {
-        order: 0;
-      }
-      .library-panel.library-panel {
-        overflow-y: auto;
-      }
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
     }
 
-    @media (max-width: 767px) {
-      .app-header.app-header {
-        padding: 10px 12px;
-        gap: 8px 10px;
-      }
-      .app-header .brand-title {
-        font-size: 16px;
-      }
-      .app-header .stamp {
-        width: 32px;
-        height: 32px;
-        font-size: 16px;
-        box-shadow: inset 0 0 0 2px var(--paper), inset 0 0 0 3px var(--rule);
-      }
-      .header-actions.header-actions {
-        flex: 1 1 100%;
-        justify-content: flex-start;
-        gap: 6px;
-      }
-      .header-actions .btn-small {
-        padding: 6px 8px;
-      }
-      #deptSelect {
-        max-width: 7.5rem;
-      }
-      #userName {
-        max-width: 96px;
-      }
-      #customDeptBox {
-        flex: 1 1 100%;
-      }
-      #customDeptBox .field-inline {
-        flex: 1 1 auto;
-        width: auto;
-        min-width: 0;
-      }
-    }
+    .toast.is-error { color: var(--danger); }
+    .toast.is-success { color: var(--accent-text); }
 
-    @media (max-width: 639px) {
-      #userBadge {
-        gap: 6px;
-        padding-left: 8px;
-      }
-      #userRole {
-        max-width: 112px;
-      }
-      .empty-dossier {
-        padding: 24px 22px 22px;
-      }
-      .empty-dossier::after {
-        right: 8px;
-        bottom: -14px;
-        font-size: 84px;
-      }
-      .empty-title {
-        font-size: 21px;
-      }
-      .empty-entry {
-        padding: 6px 0 4px;
-      }
-      .composer.composer {
-        padding: 10px 12px 12px;
-      }
-      .composer-inner {
-        padding-left: 12px;
-        gap: 8px;
-      }
-      .composer-inner textarea {
-        font-size: 16px;
-      }
-      input.field,
-      textarea.field,
-      select.field {
-        font-size: 16px;
-      }
-      #deptSelect {
-        max-width: 9rem;
-      }
-      .toast {
-        bottom: 16px;
-      }
-    }
-
-    /* 手机端弹层铺满屏幕，表格转为字段卡片，避免横向滚动 */
-    @media (max-width: 640px) {
-      #docsModal,
-      #usersModal {
-        padding: 0;
-      }
-      #docsModal > .modal-sheet,
-      #usersModal > .modal-sheet {
-        width: 100%;
-        max-width: none;
-        height: 100vh;
-        height: 100dvh;
-        max-height: 100vh;
-        max-height: 100dvh;
-        border: 0;
-        border-radius: 0;
-      }
-      #docsModal .modal-head,
-      #usersModal .modal-head {
-        padding: 12px 14px;
-      }
-      #docsModal .modal-foot,
-      #usersModal .modal-foot {
-        padding: 10px 14px;
-      }
-      #docsModal .ledger,
-      #usersModal .ledger {
-        min-width: 0 !important;
-      }
-    }
-
-    /* 窄屏弹层中的表格转为字段卡片，避免横向滚动 */
-    @media (max-width: 1023px) {
-      .ledger {
-        min-width: 0 !important;
-      }
-      .ledger thead {
+    @media (max-width: 760px) {
+      .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-areas: "toolbar" "main"; }
+      .toolbar { z-index: 2; min-height: 58px; padding: 7px 12px; flex-wrap: wrap; gap: 5px 10px; }
+      .toolbar-title { gap: 8px; }
+      .toolbar-actions { gap: 3px; }
+      .user-copy, .user-icon { display: none; }
+      .user-badge { padding-left: 0; }
+      .mobile-tools { display: inline-flex; }
+      .sidebar {
+        grid-area: main;
+        position: relative;
+        z-index: 1;
+        width: min(280px, 100%);
+        max-height: 100%;
+        align-self: start;
         display: none;
+        gap: 17px;
+        border-radius: 0 0 12px 0;
+        border-bottom: 1px solid var(--line);
+        box-shadow: var(--shadow);
       }
-      .ledger,
-      .ledger tbody,
-      .ledger tr,
-      .ledger td {
-        display: block;
-        width: 100%;
-      }
-      .ledger tbody {
-        padding: 12px;
-      }
-      .ledger tbody tr {
-        margin: 0 0 10px;
-        padding: 12px 14px;
-        border: 1px solid var(--rule);
-        background: var(--surface);
-        box-shadow: var(--shadow-soft);
-      }
-      .ledger tbody tr:last-child {
-        margin-bottom: 0;
-      }
-      .ledger tbody tr:hover td {
-        background: transparent;
-      }
-      .ledger td {
-        padding: 4px 0;
-        border-bottom: 0;
-      }
-      .ledger td[data-label]::before {
-        content: attr(data-label);
-        display: block;
-        margin-bottom: 2px;
-        font-family: "IBM Plex Mono", "Noto Sans Mono", "Cascadia Mono", Consolas, monospace;
-        font-size: 11px;
-        letter-spacing: 0.08em;
-        color: var(--archive);
-      }
-      .ledger td.ledger-num,
-      .ledger td.ledger-time,
-      .ledger td.ledger-actions {
-        text-align: left;
-        white-space: normal;
-      }
-      .ledger td.ledger-actions {
-        padding-top: 8px;
-      }
-      .ledger td.ledger-actions .ledger-actionbox {
-        justify-content: flex-start;
-      }
-      .ledger td.table-empty {
-        padding: 40px 8px !important;
-      }
-      .ledger td.table-empty::before {
-        display: none;
-      }
+      .sidebar.is-open { display: flex; }
+      .sidebar .brand { display: none; }
+      .sidebar-foot { margin-top: 0; }
+      .btn-small, .btn-icon { min-height: 40px; }
+      .composer, .messages { padding-inline: 13px; }
+      .toolbar-dept { max-width: clamp(64px, 20vw, 125px); }
+      .composer textarea, .field { font-size: 16px; }
+      .add-user-form { grid-template-columns: 1fr 1fr; }
     }
 
-    @media (max-height: 560px) {
-      .login-sheet.login-sheet {
-        max-height: calc(100vh - 24px);
-        max-height: calc(100dvh - 24px);
-        overflow-y: auto;
-      }
-      .empty-dossier {
-        padding: 18px 20px;
-      }
-      .empty-dossier::after {
-        bottom: -10px;
-        font-size: 64px;
-      }
-      .empty-rule {
-        margin-bottom: 10px;
-      }
-      .empty-title {
-        font-size: 19px;
-      }
-      .empty-hint {
-        margin-top: 6px;
-        font-size: 13px;
-      }
-      .empty-entry {
-        margin-top: 12px;
-      }
+    @media (max-width: 560px) {
+      .suggestions { grid-template-columns: 1fr; margin-top: 14px; }
+      .suggestion { min-height: 40px; }
+      .login-sheet { padding: 22px; }
+      #docsModal, #usersModal { padding: 0; }
+      #docsModal .modal-sheet, #usersModal .modal-sheet { height: 100vh; height: 100dvh; max-height: 100vh; max-height: 100dvh; border-radius: 0; }
+      .modal-head, .add-user, .modal-foot { padding-inline: 12px; }
+      .ledger, .ledger tbody, .ledger tr, .ledger td { display: block; }
+      .ledger thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .ledger tbody { padding: 10px 12px; }
+      .ledger tr { margin-bottom: 9px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 9px; }
+      .ledger td { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: 5px; padding: 4px 0; border: 0; }
+      .ledger td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: 12px; }
+      .ledger td.table-empty { display: block; }
+      .ledger td.ledger-actions { grid-template-columns: 1fr; min-width: 0; }
+      .ledger td.ledger-actions::before { display: none; }
+    }
+
+    @media (max-height: 500px) {
+      .welcome-mark { display: none; }
+      .empty-state { place-items: start center; padding-block: 12px; }
     }
   </style>
 </head>
-<body id="appBody" class="h-screen overflow-hidden bg-paper font-sans text-ink antialiased">
-  <div id="appShell" class="flex h-full flex-col" inert>
-    <!-- 顶部页眉：卷宗题名与归档控制 -->
-    <header class="app-header flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-rule bg-paper px-4 py-3 sm:px-6">
-      <div class="flex min-w-0 items-center gap-3">
-        <div class="stamp" aria-hidden="true">卷</div>
-        <div class="min-w-0">
-          <h1 class="brand-title truncate font-serif text-[17px] font-semibold tracking-wide text-ink">
-            企业知识库 · 卷宗调阅
-          </h1>
-          <p class="brand-subtitle hidden font-mono text-xs text-archive sm:block">多租户 RAG · 答案可追溯至引用出处</p>
-        </div>
-        <span class="mono-label hidden md:inline">[Agentic RAG]</span>
+<body id="appBody">
+  <div id="appShell" class="app-shell" aria-hidden="true" inert>
+    <header class="toolbar">
+      <div class="toolbar-title">
+        <button id="toolsToggle" class="btn btn-secondary btn-small mobile-tools" type="button" aria-controls="libraryPanel" aria-expanded="false">工具</button>
+        <h1>知识问答</h1>
+        <span class="toolbar-dept"><span class="sr-only">当前部门 </span><span id="activeDept"></span></span>
       </div>
-      <div class="header-actions flex shrink-0 flex-wrap items-center justify-end gap-2">
-        <button
-          id="themeToggle"
-          type="button"
-          aria-label="切换深浅色主题"
-          aria-pressed="false"
-          title="切换到深色模式"
-          class="btn btn-icon"
-        >
-          <!-- 浅色模式下显示月亮：点击进入深色 -->
-          <svg class="h-4 w-4 dark:hidden" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+      <div class="toolbar-actions">
+        <button id="newChatBtn" type="button" class="btn btn-secondary btn-small hidden">新对话</button>
+        <button id="themeToggle" type="button" aria-label="切换深浅色主题" aria-pressed="false" title="切换到深色模式" class="btn btn-icon">
+          <svg class="theme-moon" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M21.752 15.002A9.72 9.72 0 0 1 18 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 0 0 3 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 0 0 9.002-5.998Z" />
           </svg>
-          <!-- 深色模式下显示太阳：点击回到浅色 -->
-          <svg class="hidden h-4 w-4 dark:block" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386-1.591 1.591M21 12h-2.25m-.386 6.364-1.591-1.591M12 18.75V21m-4.773-4.227-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0Z" />
+          <svg class="theme-sun" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386-1.591 1.591M21 12h-2.25m-.386 6.364-1.591-1.591M12 18.75V21m-4.773-4.227-1.591 1.591M5.25 12H3m4.773-4.773L5.636 5.636M15.75 12a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0Z" />
           </svg>
         </button>
-        <div
-          id="userBadge"
-          class="hidden items-center gap-2 border-l border-rule pl-3"
-        >
-          <span
-            id="userAvatar"
-            class="flex h-6 w-6 shrink-0 items-center justify-center border border-rule-strong font-serif text-xs font-semibold text-ink"
-            aria-hidden="true"
-          ></span>
-          <div class="min-w-0 leading-tight">
-            <p id="userName" class="max-w-[120px] truncate text-xs font-medium text-ink"></p>
-            <p id="userRole" class="max-w-[150px] truncate font-mono text-xs text-archive"></p>
+        <div id="userBadge" class="user-badge hidden">
+          <span id="userAvatar" class="user-icon" aria-hidden="true"></span>
+          <div class="user-copy">
+            <p id="userName" class="user-name"></p>
+            <p id="userRole" class="user-role"></p>
           </div>
-          <button
-            id="logoutBtn"
-            type="button"
-            title="退出登录"
-            class="btn btn-quiet btn-small"
-          >
-            退出
-          </button>
-        </div>
-        <button
-          id="docsBtn"
-          type="button"
-          class="btn btn-quiet btn-small"
-        >
-          文档管理
-        </button>
-        <button
-          id="usersBtn"
-          type="button"
-          class="btn btn-quiet btn-small"
-        >
-          用户管理
-        </button>
-        <label id="deptSelectLabel" for="deptSelect" class="hidden font-mono text-xs text-archive sm:inline">
-          部门
-        </label>
-        <select
-          id="deptSelect"
-          class="field field-select"
-        >
-          <!-- 接口返回数据前的兜底选项；dept_id 统一小写 -->
-          <option value="hr_dept">hr_dept</option>
-          <option value="finance_dept">finance_dept</option>
-          <option value="legal_dept">legal_dept</option>
-        </select>
-        <button
-          id="newDeptBtn"
-          type="button"
-          class="btn btn-primary btn-small"
-        >
-          + 新建部门
-        </button>
-        <div id="customDeptBox" class="hidden items-center gap-2">
-          <input
-            id="customDeptInput"
-            type="text"
-            maxlength="128"
-            autocomplete="off"
-            aria-label="新建部门 ID"
-            placeholder="marketing_dept"
-            class="field field-inline"
-          >
-          <button
-            id="customDeptConfirm"
-            type="button"
-            class="btn btn-primary btn-small"
-          >
-            确定
-          </button>
-          <button
-            id="customDeptCancel"
-            type="button"
-            class="btn btn-quiet btn-small"
-          >
-            取消
-          </button>
+          <button id="logoutBtn" type="button" title="退出登录" class="btn btn-small">退出</button>
         </div>
       </div>
     </header>
 
-    <div class="workspace flex min-h-0 flex-1 flex-col lg:flex-row">
-      <!-- 左侧：知识库 -->
-      <aside class="library-panel scrollbar-thin flex w-full shrink-0 flex-col border-b border-rule bg-paper p-5 lg:w-[30%] lg:max-w-[430px] lg:border-b-0 lg:border-r">
-        <div class="mb-5 flex items-baseline justify-between gap-3 border-b border-rule pb-2">
-          <h2 class="font-serif text-[15px] font-semibold text-ink">卷宗室</h2>
-          <span class="mono-label">[PDF]</span>
-        </div>
-
-        <section id="uploadSection">
-          <div class="section-head">
-            <span class="section-num">§01</span>
-            <h3 class="section-title">卷宗归档</h3>
-          </div>
-          <label
-            id="dropZone"
-            for="fileInput"
-            role="button"
-            tabindex="0"
-            class="drop-zone"
-          >
-            <input id="fileInput" type="file" accept=".pdf,application/pdf" class="sr-only">
-            <span class="drop-zone-head">
-              <span>[PDF] 待编目</span>
-              <span>≤ 50 MB</span>
-            </span>
-            <span id="uploadTitle" class="drop-zone-title">点击或拖拽 PDF 至此</span>
-            <span class="drop-zone-note">自动解析、切分，并写入本部门卷宗目录。</span>
-          </label>
-        </section>
-
-        <div
-          id="uploadResult"
-          class="upload-result"
-          role="status"
-          aria-live="polite"
-        >等待上传…</div>
-
-        <section class="mt-6">
-          <div class="section-head">
-            <span class="section-num">§02</span>
-            <h3 class="section-title">当前部门</h3>
-          </div>
-          <div class="dept-block">
-            <p id="deptLabel" class="dept-id">hr_dept</p>
-            <p id="deptHint" class="mt-2 text-xs leading-relaxed text-ink-soft">
-              上传与问答都会写入该部门，切换部门会开启新会话。
-            </p>
-            <div
-              id="deptListError"
-              class="note-error mt-3 hidden items-start justify-between gap-2"
-            >
-              <span>部门列表加载失败，下拉框可能不是最新。</span>
-              <button
-                id="deptRetryBtn"
-                type="button"
-                class="shrink-0 border-b border-seal pb-0.5 font-mono text-xs text-seal-text"
-              >
-                重试
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <div class="mt-auto border-t border-rule pt-4">
-          <p class="mono-label mb-2">§03 连接状态</p>
-          <div class="flex items-center gap-2">
-            <span id="connDot" class="conn-dot"></span>
-            <span id="connText" class="conn-text">检测连接中…</span>
-          </div>
-          <div class="mt-2 flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-archive">
-            <span>v0.1.0 · FastAPI + LangGraph</span>
-            <a href="/docs" target="_blank" rel="noreferrer" class="hover:text-ink">API Docs ↗</a>
-          </div>
-        </div>
-      </aside>
-
-      <!-- 右侧：调阅区 -->
-      <main class="chat-panel flex min-h-0 min-w-0 flex-1 flex-col bg-paper">
-        <!-- SSE 状态栏 -->
-        <div
-          id="statusBar"
-          class="status-bar hidden shrink-0 items-center gap-2 px-4 py-2 sm:px-6"
-          role="status"
-          aria-live="polite"
-        >
-          <span class="status-square"></span>
-          <span id="statusText">正在处理…</span>
-        </div>
-
-        <!-- 卷宗正文 -->
-        <div class="relative min-h-0 flex-1">
-          <div id="emptyState" class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6">
-            <div class="pointer-events-auto empty-dossier">
-              <div class="empty-rule"></div>
-              <p class="mono-label">§ 卷宗调阅</p>
-              <h2 id="emptyTitle" class="empty-title mt-2">卷宗目录为空</h2>
-              <p id="emptyHint" class="empty-hint">选择部门后输入问题，答案将标注引用出处。</p>
-              <button
-                type="button"
-                data-suggestion="总结已上传的文档"
-                class="empty-entry"
-              >调阅本部门卷宗 →</button>
-            </div>
-          </div>
-          <div
-            id="messages"
-            class="scrollbar-thin h-full space-y-6 overflow-y-auto px-4 py-8 sm:px-8"
-            aria-live="polite"
-          ></div>
-        </div>
-
-        <!-- 输入区 -->
-        <div class="composer shrink-0 px-4 py-4 sm:px-6">
-          <div class="composer-inner">
-            <textarea
-              id="questionInput"
-              rows="1"
-              autocomplete="off"
-              maxlength="4000"
-              enterkeyhint="send"
-              aria-label="输入问题"
-              placeholder="输入问题，Enter 发送，Shift + Enter 换行…"
-            ></textarea>
-            <button
-              id="sendBtn"
-              type="button"
-              class="btn btn-primary mb-1 shrink-0"
-            >
-              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M6 12 3.269 3.125A59.769 59.769 0 0 1 21.485 12 59.768 59.768 0 0 1 3.27 20.875L5.999 12Zm0 0h7.5" />
-              </svg>
-              <span id="sendLabel">发送</span>
-            </button>
-          </div>
-          <p class="composer-hint mx-auto mt-2 max-w-3xl font-mono text-xs text-archive">
-            同一会话共享 thread_id；切换部门会自动开启新会话。
-          </p>
-        </div>
-      </main>
-    </div>
-  </div>
-
-  <!-- 文档管理面板 -->
-  <div
-    id="docsModal"
-    class="overlay fixed inset-0 z-40 hidden items-center justify-center p-4 sm:p-6"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="docsTitle"
-    aria-hidden="true"
-  >
-    <div class="modal-sheet flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden">
-      <div class="modal-head flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
-        <div class="flex flex-wrap items-baseline gap-3">
-          <span class="mono-label">§ 档案目录</span>
-          <h2 class="font-serif text-[17px] font-semibold text-ink" id="docsTitle">文档管理</h2>
-          <span id="docsCount" class="mono-label">-- 份</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <button
-            id="docsRefreshBtn"
-            type="button"
-            class="btn btn-quiet btn-small"
-          >
-            刷新
-          </button>
-          <button
-            id="docsCloseBtn"
-            type="button"
-            class="btn btn-quiet btn-small"
-          >
-            关闭
-          </button>
-        </div>
+    <aside id="libraryPanel" class="sidebar" aria-label="知识库工具">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><span class="book-icon"></span></span>
+        企业知识库
       </div>
 
-      <div id="docsError" class="note-error hidden shrink-0 px-4 py-2 sm:px-5" role="alert"></div>
+      <nav class="sidebar-nav" aria-label="工作区">
+        <button id="chatNav" type="button" class="btn nav-item active" aria-current="page"><span class="nav-icon chat" aria-hidden="true"></span>知识问答</button>
+        <button id="docsBtn" type="button" class="btn nav-item hidden"><span class="nav-icon folder" aria-hidden="true"></span>文档管理</button>
+        <button id="usersBtn" type="button" class="btn nav-item hidden"><span class="nav-icon people" aria-hidden="true"></span>用户管理</button>
+      </nav>
 
-      <div class="scrollbar-thin min-h-0 flex-1 overflow-auto">
-        <table class="ledger min-w-[760px] text-left" aria-label="文档目录">
+      <section class="sidebar-section" aria-labelledby="deptTitle">
+        <h2 class="section-title" id="deptTitle"><label id="deptSelectLabel" for="deptSelect">当前部门</label></h2>
+        <select id="deptSelect" class="field" aria-labelledby="deptSelectLabel" aria-describedby="deptHint">
+          <option value="hr_dept">hr_dept</option>
+          <option value="finance_dept">finance_dept</option>
+          <option value="legal_dept">legal_dept</option>
+        </select>
+        <p id="deptLabel" class="dept-value hidden"></p>
+        <button id="newDeptBtn" type="button" class="btn btn-small text-btn">＋ 新建部门</button>
+        <div id="customDeptBox" class="dept-create hidden">
+          <input id="customDeptInput" type="text" maxlength="128" autocomplete="off" aria-label="新部门名称" placeholder="例如 marketing_dept" class="field">
+          <button id="customDeptConfirm" type="button" class="btn btn-primary btn-small">确定</button>
+          <button id="customDeptCancel" type="button" class="btn btn-small">取消</button>
+        </div>
+        <p id="deptHint" class="sidebar-note">切换部门会开启新对话。</p>
+        <div id="deptListError" class="dept-error note-error hidden" role="status">
+          <span>部门列表加载失败。</span>
+          <button id="deptRetryBtn" type="button" class="btn btn-small text-btn">重试</button>
+        </div>
+      </section>
+
+      <section id="uploadSection" class="sidebar-section hidden" aria-labelledby="uploadHeading">
+        <h2 id="uploadHeading" class="section-title">添加资料</h2>
+        <input id="fileInput" type="file" accept=".pdf,application/pdf" hidden>
+        <button id="dropZone" type="button" class="drop-zone">
+          <span id="uploadTitle" class="upload-title">上传 PDF</span>
+          <span class="upload-note">也可拖入文件，最大 50 MB</span>
+        </button>
+        <div id="uploadResult" class="upload-result" role="status"></div>
+      </section>
+
+      <div class="sidebar-foot" role="status">
+        <span id="connDot" class="conn-dot" aria-hidden="true"></span>
+        <span id="connText" class="conn-text">正在连接服务…</span>
+      </div>
+    </aside>
+
+    <main class="chat-panel">
+      <div id="statusBar" class="status-bar hidden" role="status">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="statusText">正在整理回答…</span>
+      </div>
+
+      <div class="conversation">
+        <div id="emptyState" class="empty-state">
+          <div class="welcome">
+            <span class="welcome-mark" aria-hidden="true"><span class="book-icon"></span></span>
+            <h2 id="emptyTitle" class="welcome-title">今天想查什么？</h2>
+            <p id="emptyHint" class="welcome-hint">输入问题，在本部门资料中查找答案和出处。</p>
+            <div class="suggestions">
+              <button type="button" class="btn suggestion" data-suggestion="总结已上传的文档">总结部门资料 <span aria-hidden="true">→</span></button>
+              <button type="button" class="btn suggestion" data-suggestion="部门资料中有哪些常用流程和注意事项？">查找常用流程 <span aria-hidden="true">→</span></button>
+            </div>
+          </div>
+        </div>
+        <div id="messages" class="messages" role="log" aria-label="问答记录"></div>
+      </div>
+
+      <div class="composer">
+        <div class="composer-inner">
+          <textarea id="questionInput" rows="1" autocomplete="off" maxlength="4000" enterkeyhint="send" aria-label="输入问题" placeholder="输入想查的问题…"></textarea>
+          <button id="sendBtn" type="button" class="btn btn-primary" disabled>
+            <svg fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 12 3.269 3.125A59.769 59.769 0 0 1 21.485 12 59.768 59.768 0 0 1 3.27 20.875L5.999 12Zm0 0h7.5" />
+            </svg>
+            <span id="sendLabel">发送</span>
+          </button>
+        </div>
+        <p class="composer-hint">Enter 发送，Shift + Enter 换行</p>
+      </div>
+    </main>
+  </div>
+
+  <div id="docsModal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="docsTitle" aria-hidden="true">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div class="modal-title">
+          <h2 id="docsTitle">文档管理</h2>
+          <span id="docsCount" class="modal-count"></span>
+        </div>
+        <div class="modal-actions">
+          <button id="docsRefreshBtn" type="button" class="btn btn-secondary btn-small">刷新</button>
+          <button id="docsCloseBtn" type="button" class="btn btn-small">关闭</button>
+        </div>
+      </div>
+      <div id="docsError" class="modal-alert note-error hidden" role="alert"></div>
+      <div class="modal-scroll">
+        <table class="ledger" aria-label="文档列表">
           <thead>
-            <tr>
-              <th>文档</th>
-              <th>所属部门</th>
-              <th class="text-right">分块</th>
-              <th>版本哈希</th>
-              <th>入库时间</th>
-              <th class="text-right">操作</th>
-            </tr>
+            <tr><th scope="col">文档</th><th scope="col">所属部门</th><th scope="col">上传时间</th><th scope="col">操作</th></tr>
           </thead>
           <tbody id="docsTableBody"></tbody>
         </table>
       </div>
-
-      <div class="modal-foot shrink-0 px-4 py-3 sm:px-5">
-        仅列出 is_active=True 的当前有效版本。修改部门只迁移当前有效分块，历史版本仍保留在原部门用于审计。
-      </div>
+      <p class="modal-foot">此处显示当前使用的文档版本。更换所属部门时，历史版本仍保留在原部门。</p>
     </div>
   </div>
 
-  <!-- 用户管理面板（仅管理员） -->
-  <div
-    id="usersModal"
-    class="overlay fixed inset-0 z-40 hidden items-center justify-center p-4 sm:p-6"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="usersTitle"
-    aria-hidden="true"
-  >
-    <div class="modal-sheet flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden">
-      <div class="modal-head flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
-        <div class="flex flex-wrap items-baseline gap-3">
-          <span class="mono-label">§ 用户名录</span>
-          <h2 class="font-serif text-[17px] font-semibold text-ink" id="usersTitle">用户管理</h2>
-          <span id="usersCount" class="mono-label">-- 个账号</span>
+  <div id="usersModal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="usersTitle" aria-hidden="true">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div class="modal-title">
+          <h2 id="usersTitle">用户管理</h2>
+          <span id="usersCount" class="modal-count"></span>
         </div>
-        <div class="flex items-center gap-2">
-          <button
-            id="usersRefreshBtn"
-            type="button"
-            class="btn btn-quiet btn-small"
-          >
-            刷新
-          </button>
-          <button
-            id="usersCloseBtn"
-            type="button"
-            class="btn btn-quiet btn-small"
-          >
-            关闭
-          </button>
+        <div class="modal-actions">
+          <button id="usersRefreshBtn" type="button" class="btn btn-secondary btn-small">刷新</button>
+          <button id="usersCloseBtn" type="button" class="btn btn-small">关闭</button>
         </div>
       </div>
+      <div id="usersError" class="modal-alert note-error hidden" role="alert"></div>
 
-      <div id="usersError" class="note-error hidden shrink-0 px-4 py-2 sm:px-5" role="alert"></div>
+      <div class="modal-scroll">
+        <section class="add-user" aria-labelledby="addUserTitle">
+          <h3 id="addUserTitle" class="section-title">添加员工账号</h3>
+          <form id="addUserForm" class="add-user-form" novalidate>
+            <label class="form-label" for="newUsername">用户名
+              <input id="newUsername" type="text" maxlength="64" autocomplete="off" spellcheck="false" class="field">
+            </label>
+            <label class="form-label" for="newPassword">密码
+              <input id="newPassword" type="password" maxlength="128" autocomplete="new-password" placeholder="至少 8 位" class="field">
+            </label>
+            <label class="form-label" for="newDeptId">所属部门
+              <input id="newDeptId" type="text" list="usersDeptList" maxlength="128" autocomplete="off" class="field">
+            </label>
+            <datalist id="usersDeptList"></datalist>
+            <button id="addUserBtn" type="submit" class="btn btn-primary">添加</button>
+          </form>
+          <p id="addUserError" class="note-error hidden" role="alert"></p>
+        </section>
 
-      <div class="shrink-0 border-b border-rule px-4 py-4 sm:px-5">
-        <div class="section-head">
-          <span class="mono-label">§ 新增账号</span>
-          <h3 class="section-title">添加员工账号</h3>
-        </div>
-        <form id="addUserForm" class="grid gap-2 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto]" novalidate>
-          <input
-            id="newUsername"
-            type="text"
-            maxlength="64"
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="用户名"
-            placeholder="用户名，如 finance_user"
-            class="field text-sm"
-          >
-          <input
-            id="newPassword"
-            type="password"
-            maxlength="128"
-            autocomplete="new-password"
-            aria-label="密码"
-            placeholder="密码，至少 8 位"
-            class="field text-sm"
-          >
-          <input
-            id="newDeptId"
-            type="text"
-            list="usersDeptList"
-            maxlength="128"
-            autocomplete="off"
-            aria-label="所属部门"
-            placeholder="所属部门，如 hr_dept"
-            class="field font-mono text-sm"
-          >
-          <datalist id="usersDeptList"></datalist>
-          <button
-            id="addUserBtn"
-            type="submit"
-            class="btn btn-primary"
-          >
-            添加
-          </button>
-        </form>
-        <p id="addUserError" class="note-error mt-2 hidden" role="alert"></p>
-      </div>
-
-      <div class="scrollbar-thin min-h-0 flex-1 overflow-auto">
-        <table class="ledger min-w-[680px] text-left" aria-label="用户名录">
+        <table class="ledger" aria-label="用户列表">
           <thead>
-            <tr>
-              <th>用户名</th>
-              <th>角色</th>
-              <th>所属部门</th>
-              <th>创建时间</th>
-              <th class="text-right">操作</th>
-            </tr>
+            <tr><th scope="col">用户名</th><th scope="col">角色</th><th scope="col">所属部门</th><th scope="col">创建时间</th><th scope="col">操作</th></tr>
           </thead>
           <tbody id="usersTableBody"></tbody>
         </table>
       </div>
-
-      <div class="modal-foot shrink-0 px-4 py-3 sm:px-5">
-        员工登录后只能访问绑定部门。删除账号会立即失效；内置账号与管理员不可删除。
-      </div>
+      <p class="modal-foot">员工只能访问本人所属部门的资料。删除后，账号会立即失效。</p>
     </div>
   </div>
 
-  <!-- 修改文档所属部门 -->
-  <div
-    id="moveModal"
-    class="overlay fixed inset-0 z-50 hidden items-center justify-center p-4"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="moveTitle"
-    aria-hidden="true"
-  >
-    <div class="modal-sheet w-full max-w-md p-5">
-      <div class="section-head">
-        <span class="mono-label">§ 卷宗迁移</span>
-        <h3 class="section-title" id="moveTitle">修改文档所属部门</h3>
-      </div>
-      <div class="space-y-1 font-mono text-xs leading-relaxed text-archive">
-        <p>文档：<span id="moveDocId" class="break-all text-ink"></span></p>
-        <p>当前部门：<span id="moveCurrentDept" class="font-medium text-seal-text"></span></p>
-      </div>
-      <label for="moveDeptInput" class="mt-4 block text-xs font-medium text-ink-soft">
-        目标部门
-        <input
-          id="moveDeptInput"
-          type="text"
-          list="moveDeptList"
-          maxlength="128"
-          autocomplete="off"
-          placeholder="选择已有部门，或输入新的 dept_id"
-          class="field mt-2 font-mono text-xs"
-        >
-        <datalist id="moveDeptList"></datalist>
+  <div id="moveModal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="moveTitle" aria-hidden="true">
+    <div class="modal-sheet compact-sheet">
+      <h2 id="moveTitle">修改文档所属部门</h2>
+      <p class="modal-subtle"><strong id="moveDocId"></strong><br>当前部门 <span id="moveCurrentDept"></span></p>
+      <label class="form-label" for="moveDeptInput">目标部门
+        <input id="moveDeptInput" type="text" list="moveDeptList" maxlength="128" autocomplete="off" placeholder="选择或输入部门" class="field">
       </label>
-      <p id="moveError" class="note-error mt-2 hidden" role="alert"></p>
-      <div class="mt-5 flex justify-end gap-2">
-        <button
-          id="moveCancelBtn"
-          type="button"
-          class="btn btn-quiet"
-        >
-          取消
-        </button>
-        <button
-          id="moveConfirmBtn"
-          type="button"
-          class="btn btn-seal"
-        >
-          确认迁移
-        </button>
+      <datalist id="moveDeptList"></datalist>
+      <p id="moveError" class="note-error hidden" role="alert"></p>
+      <div class="modal-actions">
+        <button id="moveCancelBtn" type="button" class="btn btn-secondary">取消</button>
+        <button id="moveConfirmBtn" type="button" class="btn btn-primary">保存</button>
       </div>
     </div>
   </div>
 
-  <!-- 通用二次确认框 -->
-  <div
-    id="confirmModal"
-    class="overlay fixed inset-0 z-[60] hidden items-center justify-center p-4"
-    role="alertdialog"
-    aria-modal="true"
-    aria-labelledby="confirmTitle"
-    aria-hidden="true"
-  >
-    <div class="modal-sheet w-full max-w-md p-5">
-      <p class="mono-label">§ 操作确认</p>
-      <h3 id="confirmTitle" class="mt-1 font-serif text-[17px] font-semibold text-ink">确认操作</h3>
-      <p id="confirmMessage" class="mt-3 text-sm leading-relaxed text-ink-soft"></p>
-      <p id="confirmHint" class="mt-3 hidden break-all border-l border-rule-strong pl-3 font-mono text-xs leading-relaxed text-archive"></p>
-      <div class="mt-5 flex justify-end gap-2">
-        <button
-          id="confirmCancelBtn"
-          type="button"
-          class="btn btn-quiet"
-        >
-          取消
-        </button>
-        <button
-          id="confirmOkBtn"
-          type="button"
-          class="btn btn-seal"
-        >
-          确认
-        </button>
+  <div id="confirmModal" class="overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage" aria-hidden="true">
+    <div class="modal-sheet compact-sheet">
+      <h2 id="confirmTitle">确认操作</h2>
+      <p id="confirmMessage"></p>
+      <p id="confirmHint" class="confirm-hint modal-subtle hidden"></p>
+      <div class="modal-actions">
+        <button id="confirmCancelBtn" type="button" class="btn btn-secondary">取消</button>
+        <button id="confirmOkBtn" type="button" class="btn btn-primary">确认</button>
       </div>
     </div>
   </div>
 
-  <!-- 登录框：未登录或 Token 失效时显示 -->
-  <div
-    id="loginModal"
-    class="overlay fixed inset-0 z-[80] hidden items-center justify-center p-4"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="loginTitle"
-    aria-hidden="true"
-  >
-    <div class="login-sheet w-full max-w-sm overflow-hidden">
-      <div class="border-b border-rule-strong px-6 py-6">
-        <p class="mono-label">§ 身份核验 · 卷宗调阅</p>
-        <div class="mt-3 flex items-center gap-3">
-          <div class="stamp" aria-hidden="true">阅</div>
-          <div class="min-w-0">
-            <h2 id="loginTitle" class="font-serif text-[18px] font-semibold text-ink">登录企业知识库</h2>
-            <p class="mt-1 text-xs text-archive">使用账号密码登录后继续</p>
-          </div>
-        </div>
-      </div>
+  <div id="loginModal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="loginTitle" aria-hidden="true">
+    <div class="login-sheet">
+      <span class="brand-mark" aria-hidden="true"><span class="book-icon"></span></span>
+      <h2 id="loginTitle" class="login-title">登录企业知识库</h2>
+      <p class="modal-subtle">使用工作账号登录，查找部门资料。</p>
 
-      <form id="loginForm" class="space-y-4 px-6 py-6" novalidate>
-        <label for="loginUsername" class="block text-xs font-medium text-ink-soft">
-          用户名
-          <input
-            id="loginUsername"
-            name="username"
-            type="text"
-            maxlength="128"
-            autocomplete="username"
-            autocapitalize="off"
-            spellcheck="false"
-            placeholder="admin_user"
-            class="field mt-1.5"
-          >
+      <form id="loginForm" class="login-form" novalidate>
+        <label for="loginUsername" class="form-label">用户名
+          <input id="loginUsername" name="username" type="text" maxlength="128" autocomplete="username" autocapitalize="off" spellcheck="false" class="field">
         </label>
-        <label for="loginPassword" class="block text-xs font-medium text-ink-soft">
-          密码
-          <input
-            id="loginPassword"
-            name="password"
-            type="password"
-            maxlength="256"
-            autocomplete="current-password"
-            placeholder="请输入密码"
-            class="field mt-1.5"
-          >
+        <label for="loginPassword" class="form-label">密码
+          <input id="loginPassword" name="password" type="password" maxlength="256" autocomplete="current-password" class="field">
         </label>
-        <p
-          id="loginError"
-          class="note-error hidden"
-          role="alert"
-        ></p>
-        <button
-          id="loginSubmit"
-          type="submit"
-          class="btn btn-primary w-full"
-        >
-          登录
-        </button>
+        <p id="loginError" class="note-error hidden" role="alert"></p>
+        <button id="loginSubmit" type="submit" class="btn btn-primary">登录</button>
       </form>
-
-      <div class="border-t border-rule px-6 py-4">
-        <p class="text-xs leading-relaxed text-archive">
-          管理员可管理文档并切换部门；员工仅能访问本人所属部门。
-        </p>
-      </div>
     </div>
   </div>
 
-  <!-- 启动时校验本地登录状态，避免未授权内容闪现 -->
-  <div
-    id="authLoading"
-    class="auth-loading flex items-center justify-center"
-    role="status"
-    aria-live="polite"
-    aria-hidden="false"
-  >
-    <div class="flex items-center gap-3 font-mono text-xs text-archive">
-      <span class="auth-spinner"></span>
-      <span>正在验证登录状态…</span>
-    </div>
-  </div>
+  <div id="authLoading" class="auth-loading flex" role="status" aria-hidden="false">正在验证登录状态…</div>
+  <div id="toast" class="toast hidden" role="status" aria-atomic="true"></div>
 
-  <div
-    id="toast"
-    class="toast hidden"
-    role="status"
-    aria-live="polite"
-    aria-atomic="true"
-  ></div>
 
   <script>
     (function () {
       "use strict";
 
       const appShell = document.getElementById("appShell");
+      const libraryPanel = document.getElementById("libraryPanel");
+      const toolsToggle = document.getElementById("toolsToggle");
+      const chatNav = document.getElementById("chatNav");
+      const newChatBtn = document.getElementById("newChatBtn");
+      const activeDept = document.getElementById("activeDept");
       const deptSelect = document.getElementById("deptSelect");
-      const deptSelectLabel = document.getElementById("deptSelectLabel");
       const deptLabel = document.getElementById("deptLabel");
       const deptHint = document.getElementById("deptHint");
       const deptListError = document.getElementById("deptListError");
@@ -1957,8 +913,6 @@
       const statusText = document.getElementById("statusText");
       const messagesEl = document.getElementById("messages");
       const emptyState = document.getElementById("emptyState");
-      const emptyTitle = document.getElementById("emptyTitle");
-      const emptyHint = document.getElementById("emptyHint");
       const questionInput = document.getElementById("questionInput");
       const sendBtn = document.getElementById("sendBtn");
       const sendLabel = document.getElementById("sendLabel");
@@ -2031,6 +985,8 @@
       const confirmCancelBtn = document.getElementById("confirmCancelBtn");
       const confirmOkBtn = document.getElementById("confirmOkBtn");
       const toast = document.getElementById("toast");
+      const dialogs = [docsModal, usersModal, moveModal, confirmModal, loginModal];
+      const dialogOpeners = new WeakMap();
 
       // 登录态：Token、角色和部门保存到 localStorage；
       // 页面刷新后先向后端校验，失效则回到登录框。
@@ -2222,9 +1178,8 @@
         userBadge.classList.remove("hidden");
         userBadge.classList.add("flex");
         userName.textContent = user.username || "未命名用户";
-        userRole.textContent = user.role === "admin"
-          ? "管理员 · 可切换部门"
-          : "员工 · " + (user.dept_id || "未分配部门");
+        userName.title = userName.textContent;
+        userRole.textContent = user.role === "admin" ? "管理员" : "员工";
         userAvatar.textContent = (user.username || "?").slice(0, 1).toUpperCase();
       }
 
@@ -2234,16 +1189,12 @@
         docsBtn.classList.toggle("hidden", !admin);
         usersBtn.classList.toggle("hidden", !admin);
         uploadSection.classList.toggle("hidden", !admin);
-        uploadResult.classList.toggle("hidden", !admin);
         newDeptBtn.classList.toggle("hidden", !admin);
         deptSelect.classList.toggle("hidden", !admin);
-        deptSelectLabel.classList.toggle("hidden", !admin);
+        deptLabel.classList.toggle("hidden", admin);
 
         if (admin) {
           deptSelect.disabled = false;
-          deptHint.textContent = "上传与问答都会写入该部门，切换部门会开启新会话。";
-          emptyTitle.textContent = "卷宗目录为空";
-          emptyHint.textContent = "选择部门后输入问题，答案将标注引用出处。";
           return;
         }
 
@@ -2255,10 +1206,6 @@
         deptSelect.replaceChildren(option);
         deptSelect.value = deptId;
         deptSelect.disabled = true;
-        deptLabel.textContent = deptId || "未分配部门";
-        deptHint.textContent = "账号已绑定该部门，问答只会检索本部门资料。";
-        emptyTitle.textContent = "卷宗目录为空";
-        emptyHint.textContent = "当前部门：" + (deptId || "未分配部门") + "。输入问题即可调阅本部门卷宗。";
         hideCustomDept();
         showDeptListError(false);
       }
@@ -2279,7 +1226,7 @@
         updateControls();
 
         if (user.role === "admin") {
-          refreshDepartments({ selected: deptSelect.value });
+          refreshDepartments();
         }
       }
 
@@ -2292,10 +1239,15 @@
         moveTarget = null;
         settleConfirm(false);
         hideStatus();
+        setSidebarOpen(false);
         setBusy(false);
         setUploading(false);
+        setUploadState("idle", "");
+        localDepartments.clear();
 
         messagesEl.replaceChildren();
+        questionInput.value = "";
+        autoResizeQuestionInput();
         updateEmptyState();
         userBadge.classList.add("hidden");
         userBadge.classList.remove("flex");
@@ -2436,14 +1388,16 @@
       }
 
       function updateEmptyState() {
-        // 聊天区没有任何消息时才显示空态，避免和欢迎语重复
-        emptyState.classList.toggle("hidden", messagesEl.children.length > 0);
+        const hasMessages = messagesEl.children.length > 0;
+        emptyState.classList.toggle("hidden", hasMessages);
+        newChatBtn.classList.toggle("hidden", !hasMessages);
       }
 
       function autoResizeQuestionInput() {
         // 多行输入随内容增高，最多 144px，超出后内部滚动
         questionInput.style.height = "auto";
         questionInput.style.height = Math.min(questionInput.scrollHeight, 144) + "px";
+        sendBtn.disabled = busy || !questionInput.value.trim();
       }
 
       // 推荐问题只填入输入框，由用户确认后再发送
@@ -2459,16 +1413,42 @@
         }
       });
 
+      function setSidebarOpen(open) {
+        libraryPanel.classList.toggle("is-open", open);
+        toolsToggle.setAttribute("aria-expanded", String(open));
+      }
+
+      function topDialog() {
+        return dialogs.findLast(function (dialog) {
+          return !dialog.classList.contains("hidden");
+        });
+      }
+
+      function syncDialogFocus() {
+        const active = topDialog();
+        dialogs.forEach(function (dialog) {
+          dialog.inert = dialog !== active;
+        });
+        appShell.inert = Boolean(active) || !authState.user;
+      }
+
       function showModal(element) {
+        dialogOpeners.set(element, document.activeElement);
         element.classList.remove("hidden");
         element.classList.add("flex");
         element.setAttribute("aria-hidden", "false");
+        syncDialogFocus();
       }
 
       function hideModal(element) {
+        if (element.classList.contains("hidden")) return;
         element.classList.add("hidden");
         element.classList.remove("flex");
         element.setAttribute("aria-hidden", "true");
+        syncDialogFocus();
+        const opener = dialogOpeners.get(element);
+        if (opener && opener.isConnected) opener.focus();
+        dialogOpeners.delete(element);
       }
 
       function formatBytes(bytes) {
@@ -2506,9 +1486,9 @@
           confirmHint.textContent = options.hint || "";
           confirmHint.classList.toggle("hidden", !options.hint);
           confirmOkBtn.textContent = options.confirmText || "确认";
-          confirmOkBtn.className = "btn btn-seal";
+          confirmOkBtn.className = "btn " + (options.danger ? "btn-danger" : "btn-primary");
           showModal(confirmModal);
-          confirmOkBtn.focus();
+          (options.danger ? confirmCancelBtn : confirmOkBtn).focus();
         });
       }
 
@@ -2586,6 +1566,7 @@
             const sup = document.createElement("sup");
             sup.className = "citation";
             sup.dataset.citation = number;
+            sup.title = "引用 [" + number + "]";
             sup.setAttribute("role", "button");
             sup.setAttribute("tabindex", "0");
             sup.textContent = "[" + number + "]";
@@ -2732,7 +1713,6 @@
           container.appendChild(paragraph);
         }
 
-        annotateCitations(container);
       }
 
       function visibleText(node) {
@@ -2741,15 +1721,27 @@
       }
 
       function flashBlock(target) {
-        target.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        target.style.transition = "background-color 240ms ease";
-        target.style.backgroundColor = "rgba(194, 64, 42, 0.16)";
+        const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        target.scrollIntoView({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+        target.classList.add("citation-target");
         window.setTimeout(function () {
-          target.style.backgroundColor = "";
+          target.classList.remove("citation-target");
         }, 1200);
       }
 
+      const sourceTargets = new WeakMap();
+
       function focusCitation(content, number) {
+        const targets = sourceTargets.get(content);
+        if (targets) {
+          const item = targets.get(number);
+          if (item) {
+            item.closest("details").open = true;
+            item.focus({ preventScroll: true });
+            flashBlock(item);
+          }
+          return;
+        }
         // 点击 [n] 时滚动到答案里以 [n] 开头的依据条目并短暂高亮；
         // 依据写成一行（“依据：[1] … [2] …”）时退化为整段高亮
         const prefix = "[" + number + "]";
@@ -2803,45 +1795,69 @@
         if (target) flashBlock(target);
       }
 
-      function annotateCitations(container) {
-        // 为每个角标补上“来源文档”tooltip，来源取答案末尾的依据条目
-        const sups = container.querySelectorAll("sup[data-citation]");
-        if (!sups.length) return;
+      function answerBody(text) {
+        // 只有严格按格式列出的文末引文才交给服务端来源面板显示。
+        // 正文中的“依据”及任何其他说明都保留。
+        const heading = /\n[ \t]*(?:\*\*)?依据[：:](?:\*\*)?[ \t]*\n/.exec(text);
+        if (!heading || !heading.index) return text;
+        const lines = text.slice(heading.index + heading[0].length).trim().split("\n");
+        return lines.every(line => /^\s*(?:[-*] )?\[\d{1,6}\]\s*.+/.test(line))
+          ? text.slice(0, heading.index).trimEnd() : text;
+      }
 
-        const blocks = container.querySelectorAll("p, li, blockquote, div");
-        const sources = Object.create(null);
-
-        for (let i = 0; i < blocks.length; i++) {
-          const text = visibleText(blocks[i]);
-          const marker = text.match(/^\[(\d{1,3})\]/);
-          if (!marker || sources[marker[1]]) continue;
-          const docName = text.match(/《([^》]+)》/);
-          sources[marker[1]] = docName
-            ? docName[1]
-            : (text.length > 60 ? text.slice(0, 60) + "…" : text);
-        }
-
-        // 依据写成一行时整段解析：[1] 《文档 A》 … [2] 《文档 B》 …
-        if (!Object.keys(sources).length) {
-          for (let i = 0; i < blocks.length; i++) {
-            const text = visibleText(blocks[i]);
-            if (!/依据|来源/.test(text)) continue;
-            sups.forEach(function (sup) {
-              const number = sup.dataset.citation;
-              if (sources[number]) return;
-              const index = text.indexOf("[" + number + "]");
-              if (index < 0) return;
-              const rest = text.slice(index + number.length + 2);
-              const docName = rest.match(/^\s*《([^》]+)》/);
-              if (docName) sources[number] = docName[1];
-            });
+      function renderSources(ai, data) {
+        if (!Array.isArray(data.citations)) return;
+        const targets = new Map();
+        const panel = document.createElement("details");
+        panel.className = "source-panel";
+        const summary = document.createElement("summary");
+        summary.textContent = "核对原文（" + data.citations.length + " 处）";
+        panel.appendChild(summary);
+        data.citations.forEach(function (source) {
+          const item = document.createElement("article");
+          item.tabIndex = -1;
+          let label = "[" + source.index + "] " + (source.filename || source.doc_id);
+          if (source.page_start && source.page_end) {
+            label += " · 第 " + source.page_start;
+            if (source.page_end !== source.page_start) label += "–" + source.page_end;
+            label += " 页";
           }
+          const title = document.createElement("strong");
+          title.textContent = label;
+          item.appendChild(title);
+          const excerpts = source.excerpts && source.excerpts.length ? source.excerpts : [source.excerpt];
+          excerpts.forEach(function (text) {
+            const excerpt = document.createElement("p");
+            excerpt.textContent = (source.quote_matched ? "原文摘录　" : "检索片段　")
+              + text + (source.truncated && text.length >= 260 ? "…" : "");
+            item.appendChild(excerpt);
+          });
+          panel.appendChild(item);
+          targets.set(String(source.index), item);
+        });
+        if (targets.size) ai.wrapper.appendChild(panel);
+        if (data.citation_status === "invalid" || data.citation_status === "missing"
+            || data.citations.some(source => !source.quote_matched)) {
+          const warning = document.createElement("p");
+          warning.className = "msg-meta source-warning";
+          warning.textContent = data.citation_status === "invalid"
+            ? "部分引用编号未能对应本轮资料，请核对原文。"
+            : data.citation_status === "missing" ? "回答正文缺少引用编号，请核对原文。"
+            : "部分引文未能逐字核对，已列出对应检索片段。";
+          ai.wrapper.appendChild(warning);
         }
-
-        sups.forEach(function (sup) {
-          const number = sup.dataset.citation;
-          const source = sources[number];
-          sup.setAttribute("title", source ? "来源文档：" + source : "引用 [" + number + "]");
+        if (data.timed_out || data.citation_status === "none") return;
+        sourceTargets.set(ai.content, targets);
+        ai.content.querySelectorAll("sup[data-citation]").forEach(function (sup) {
+          const item = targets.get(sup.dataset.citation);
+          const label = item ? item.firstChild.textContent : "未找到该编号对应的资料";
+          sup.title = label;
+          sup.setAttribute("aria-label", item ? "查看原文 " + label : label);
+          if (!item) {
+            sup.classList.add("unmapped");
+            sup.removeAttribute("role");
+            sup.removeAttribute("tabindex");
+          }
         });
       }
 
@@ -2851,6 +1867,7 @@
         ai.renderScheduled = true;
         window.requestAnimationFrame(function () {
           ai.renderScheduled = false;
+          if (ai.finalized) return;
           renderMarkdown(ai.content, ai.rawText);
         });
       }
@@ -2861,7 +1878,11 @@
 
         // 气泡与元数据纵向排列：用户侧靠右，助手侧靠左
         const wrapper = document.createElement("div");
-        wrapper.className = "group msg-wrap";
+        wrapper.className = "msg-wrap";
+
+        const author = document.createElement("p");
+        author.className = "msg-author";
+        author.textContent = role === "user" ? "你" : "知识库助手";
 
         const bubble = document.createElement("div");
         bubble.className = role === "user" ? "msg-bubble is-user" : "msg-bubble is-ai";
@@ -2895,7 +1916,7 @@
         }
 
         bubble.appendChild(content);
-        wrapper.appendChild(bubble);
+        wrapper.append(author, bubble);
         row.appendChild(wrapper);
         messagesEl.appendChild(row);
         updateEmptyState();
@@ -2917,7 +1938,7 @@
 
         const box = document.createElement("div");
         box.className = "msg-error";
-        box.textContent = "系统错误：" + message;
+        box.textContent = "问答失败：" + message;
 
         row.appendChild(box);
         messagesEl.appendChild(row);
@@ -2946,13 +1967,13 @@
         customDeptConfirm.disabled = locked;
         customDeptCancel.disabled = locked;
         fileInput.disabled = uploadLocked;
-        dropZone.classList.toggle("pointer-events-none", uploadLocked);
-        dropZone.classList.toggle("opacity-60", uploadLocked);
+        dropZone.setAttribute("aria-disabled", String(uploadLocked));
       }
 
       function setBusy(value) {
         busy = value;
-        sendBtn.disabled = value;
+        sendBtn.disabled = value || !questionInput.value.trim();
+        newChatBtn.disabled = value;
         sendLabel.textContent = value ? "生成中…" : "发送";
         if (value) hideCustomDept();
         updateControls();
@@ -2973,7 +1994,7 @@
       function setUploading(value) {
         uploading = value;
         dropZone.setAttribute("aria-busy", value ? "true" : "false");
-        uploadTitle.textContent = value ? "正在上传…" : "点击或拖拽 PDF 至此";
+        uploadTitle.textContent = value ? "正在上传…" : "上传 PDF";
         if (value) hideCustomDept();
         updateControls();
       }
@@ -3004,11 +2025,13 @@
       // 部门列表与新建部门
       // -----------------------------------------------------------------
       function resetSessionForDept(deptId) {
-        currentThreadId = "session-" + Date.now();
+        currentThreadId = "session-" + Date.now() + "-" + Math.random().toString(36).slice(2, 9);
         deptLabel.textContent = deptId || "未选择部门";
+        activeDept.textContent = deptLabel.textContent;
+        activeDept.parentElement.title = "当前部门 " + deptLabel.textContent;
         deptHint.textContent = isAdminUser()
-          ? "上传与问答都会写入该部门，切换部门会开启新会话。"
-          : "账号已绑定该部门，问答只会检索本部门资料。";
+          ? "切换部门会开启新对话。"
+          : "问答范围为本部门资料。";
         messagesEl.replaceChildren();
         hideStatus();
         updateEmptyState();
@@ -3027,7 +2050,7 @@
       function hideCustomDept() {
         customDeptBox.classList.add("hidden");
         customDeptBox.classList.remove("flex");
-        newDeptBtn.classList.remove("hidden");
+        newDeptBtn.classList.toggle("hidden", !isAdminUser());
       }
 
       function commitCustomDept() {
@@ -3061,9 +2084,8 @@
 
         if (previous !== value) {
           resetSessionForDept(value);
-        } else {
-          deptLabel.textContent = value;
         }
+        deptSelect.focus();
       }
 
       function showDeptListError(show) {
@@ -3071,15 +2093,16 @@
         deptListError.classList.toggle("flex", show);
       }
 
-      async function refreshDepartments(options) {
+      async function refreshDepartments() {
         if (!isAdminUser()) return;
 
-        const opts = options || {};
+        const token = authState.token;
         try {
           const response = await authFetch("/api/docs/departments", { cache: "no-store" });
           if (!response.ok) throw new Error(await readErrorDetail(response));
 
           const departments = await response.json();
+          if (authState.token !== token) return;
           const previous = deptSelect.value;
           const seen = new Set();
           const values = [];
@@ -3125,14 +2148,23 @@
           if (!values.length) return;
           deptSelect.replaceChildren(fragment);
 
-          const desired = opts.selected && seen.has(opts.selected)
-            ? opts.selected
-            : (seen.has(previous) ? previous : values[0]);
+          const desired = seen.has(previous) ? previous : values[0];
 
           deptSelect.value = desired;
-          deptLabel.textContent = desired;
+          if (desired !== previous) {
+            // Busy requests keep their current department until the answer returns.
+            if (busy || uploading || confirmingUpload) {
+              const current = document.createElement("option");
+              current.value = previous;
+              current.textContent = previous;
+              deptSelect.add(current);
+              deptSelect.value = previous;
+            } else {
+              resetSessionForDept(desired);
+            }
+          }
         } catch (err) {
-          if (isAuthError(err)) return;
+          if (isAuthError(err) || authState.token !== token) return;
           // 接口失败时保留现有选项，但必须让用户知道列表可能不是最新的
           deptRefreshFailed = true;
           showDeptListError(true);
@@ -3155,7 +2187,7 @@
         loadDocuments();
         // 文档列表和部门下拉框来自两个接口，打开面板时一起刷新，
         // 避免一边已经出现新部门、另一边还是旧数据。
-        refreshDepartments({ selected: deptSelect.value });
+        refreshDepartments();
       }
 
       function closeDocsModal() {
@@ -3171,7 +2203,7 @@
         docsTableBody.replaceChildren();
         const row = document.createElement("tr");
         const cell = document.createElement("td");
-        cell.colSpan = 6;
+        cell.colSpan = 4;
         cell.className = "table-empty" + (tone === "error" ? " is-error" : "");
         cell.textContent = message;
         row.appendChild(cell);
@@ -3183,50 +2215,46 @@
         docsCount.textContent = documents.length + " 份";
 
         if (!documents.length) {
-          renderDocsMessage("暂无已入库文档。请在左侧上传 PDF。", "idle");
+          renderDocsMessage("暂无文档。可在“添加资料”中上传 PDF。", "idle");
           return;
         }
 
         documents.forEach(function (doc, index) {
           const row = document.createElement("tr");
 
-          // 文档：原始文件名 + doc_id
           const docCell = document.createElement("td");
           docCell.dataset.label = "文档";
+          const docInfo = document.createElement("div");
           const docName = document.createElement("div");
           docName.className = "ledger-name";
           docName.textContent = doc.filename || doc.doc_id;
-          const docId = document.createElement("div");
-          docId.className = "ledger-sub";
-          docId.textContent = "doc_id=" + doc.doc_id;
-          docCell.append(docName, docId);
+          const details = document.createElement("details");
+          details.className = "doc-details";
+          const summary = document.createElement("summary");
+          summary.textContent = "详细信息";
+          const metadata = document.createElement("dl");
+          [
+            ["文档 ID", doc.doc_id],
+            ["分块数", doc.chunk_count],
+            ["版本哈希", doc.doc_hash || "—"]
+          ].forEach(function ([label, value]) {
+            const name = document.createElement("dt");
+            name.textContent = label;
+            const content = document.createElement("dd");
+            content.textContent = value;
+            metadata.append(name, content);
+          });
+          details.append(summary, metadata);
+          docInfo.append(docName, details);
+          docCell.appendChild(docInfo);
 
-          // 部门：方括号等宽标签，不使用胶囊徽章
           const deptCell = document.createElement("td");
           deptCell.dataset.label = "所属部门";
-          const deptBadge = document.createElement("span");
-          deptBadge.className = "mono-label";
-          deptBadge.textContent = "[" + doc.dept_id + "]";
-          deptCell.appendChild(deptBadge);
-
-          // 分块数
-          const chunkCell = document.createElement("td");
-          chunkCell.dataset.label = "分块";
-          chunkCell.className = "ledger-num";
-          chunkCell.textContent = String(doc.chunk_count);
-
-          // 版本哈希
-          const hashCell = document.createElement("td");
-          hashCell.dataset.label = "版本哈希";
-          const hashCode = document.createElement("code");
-          const hash = doc.doc_hash || "";
-          hashCode.className = "ledger-hash";
-          hashCode.textContent = hash ? hash.slice(0, 12) + (hash.length > 12 ? "…" : "") : "-";
-          hashCell.appendChild(hashCode);
+          deptCell.textContent = doc.dept_id;
 
           // 更新时间
           const timeCell = document.createElement("td");
-          timeCell.dataset.label = "入库时间";
+          timeCell.dataset.label = "上传时间";
           timeCell.className = "ledger-time";
           timeCell.textContent = formatTimestamp(doc.indexed_at);
 
@@ -3241,7 +2269,7 @@
           moveBtn.type = "button";
           moveBtn.dataset.action = "move";
           moveBtn.dataset.index = String(index);
-          moveBtn.className = "btn btn-quiet btn-small";
+          moveBtn.className = "btn btn-small";
           moveBtn.textContent = "修改部门";
 
           const deleteBtn = document.createElement("button");
@@ -3254,7 +2282,7 @@
           actionBox.append(moveBtn, deleteBtn);
           actionCell.appendChild(actionBox);
 
-          row.append(docCell, deptCell, chunkCell, hashCell, timeCell, actionCell);
+          row.append(docCell, deptCell, timeCell, actionCell);
           docsTableBody.appendChild(row);
         });
       }
@@ -3308,12 +2336,12 @@
         moveDeptInput.disabled = value;
         moveCancelBtn.disabled = value;
         moveConfirmBtn.disabled = value;
-        moveConfirmBtn.textContent = value ? "迁移中…" : "确认迁移";
+        moveConfirmBtn.textContent = value ? "保存中…" : "保存";
       }
 
       function openMoveModal(doc) {
         moveTarget = doc;
-        moveDocId.textContent = doc.doc_id;
+        moveDocId.textContent = doc.filename || doc.doc_id;
         moveCurrentDept.textContent = doc.dept_id;
         moveDeptInput.value = "";
         populateMoveDeptList(doc.dept_id);
@@ -3382,17 +2410,11 @@
           moveTarget = null;
           localDepartments.add(newDept);
 
-          const previousDept = deptSelect.value;
           await loadDocuments();
-          await refreshDepartments({ selected: previousDept });
-          if (deptSelect.value !== previousDept) {
-            resetSessionForDept(deptSelect.value);
-          }
+          await refreshDepartments();
 
           showToast(
-            "已将 " + target.doc_id + " 迁移至 " + newDept +
-            "，更新 " + (data.updated_points != null ? data.updated_points : "?") +
-            " 个分块",
+            "已将 " + (target.filename || target.doc_id) + " 移至 " + newDept,
             "success"
           );
         } catch (err) {
@@ -3439,18 +2461,9 @@
             throw new Error(formatDetail(data.detail) || "HTTP " + response.status);
           }
 
-          const previousDept = deptSelect.value;
           await loadDocuments();
-          await refreshDepartments({ selected: previousDept });
-          if (deptSelect.value !== previousDept) {
-            resetSessionForDept(deptSelect.value);
-          }
-
-          showToast(
-            "已删除 " + displayName + "，移除 " +
-            (data.deleted_points != null ? data.deleted_points : "?") + " 个分块",
-            "success"
-          );
+          await refreshDepartments();
+          showToast("已删除 " + displayName, "success");
         } catch (err) {
           if (isAuthError(err)) return;
           showToast("删除失败：" + (err.message || String(err)), "error");
@@ -3523,24 +2536,19 @@
           nameLine.appendChild(nameText);
           if (user.builtin) {
             const builtinBadge = document.createElement("span");
-            builtinBadge.className = "mono-label";
-            builtinBadge.textContent = "[内置]";
+            builtinBadge.className = "ledger-tag";
+            builtinBadge.textContent = "内置";
             nameLine.appendChild(builtinBadge);
           }
           nameCell.appendChild(nameLine);
 
-          // 角色：方括号等宽标签
           const roleCell = document.createElement("td");
           roleCell.dataset.label = "角色";
-          const roleBadge = document.createElement("span");
-          roleBadge.className = "mono-label";
-          roleBadge.textContent = user.role === "admin" ? "[管理员]" : "[员工]";
-          roleCell.appendChild(roleBadge);
+          roleCell.textContent = user.role === "admin" ? "管理员" : "员工";
 
           // 所属部门
           const deptCell = document.createElement("td");
           deptCell.dataset.label = "所属部门";
-          deptCell.className = "ledger-mono";
           deptCell.textContent = user.dept_id || "—";
 
           // 创建时间
@@ -3555,7 +2563,7 @@
           actionCell.className = "ledger-actions";
           if (user.role === "admin" || user.builtin) {
             const protectedLabel = document.createElement("span");
-            protectedLabel.className = "mono-label";
+            protectedLabel.className = "ledger-tag";
             protectedLabel.textContent = "受保护";
             actionCell.appendChild(protectedLabel);
           } else {
@@ -3703,7 +2711,7 @@
         const confirmed = await showConfirm({
           title: "删除员工账号",
           message: "确定要删除账号【" + user.username + "】吗？",
-          hint: "删除后该账号立即无法登录，已签发的 Token 也会在下次请求时失效。",
+          hint: "删除后，该账号将立即失去访问权限。",
           confirmText: "删除",
           danger: true
         });
@@ -3743,16 +2751,16 @@
           if (!response.ok) throw new Error("HTTP " + response.status);
           const data = await response.json();
           connDot.className = "conn-dot is-online";
-          connText.textContent = data.agent_ready ? "在线 · Agent 就绪" : "在线 · Agent 未就绪";
+          connText.textContent = data.agent_ready === false ? "问答服务正在准备" : "服务可用";
           connText.className = "conn-text is-online";
 
           // 服务恢复后自动补拉一次，避免一次失败后一直停留在旧选项上
           if (deptRefreshFailed) {
-            refreshDepartments({ selected: deptSelect.value });
+            refreshDepartments();
           }
         } catch (err) {
           connDot.className = "conn-dot is-offline";
-          connText.textContent = "离线 · 无法连接服务";
+          connText.textContent = "无法连接服务";
           connText.className = "conn-text is-offline";
         }
       }
@@ -3806,7 +2814,7 @@
         }
 
         setUploading(true);
-        setUploadState("uploading", "正在上传…\n正在解析并入库：" + file.name);
+        setUploadState("uploading", "正在添加 " + file.name + "…");
 
         const form = new FormData();
         form.append("file", file);
@@ -3824,9 +2832,9 @@
           }
 
           const statusMap = {
-            created: "首次入库",
-            updated: "版本已更新",
-            unchanged: "内容未修改，未重复写入"
+            created: "已添加",
+            updated: "已更新",
+            unchanged: "文件没有变化"
           };
           const statusLabel = statusMap[data.status] || data.status;
           const warnings = Array.isArray(data.warnings)
@@ -3835,23 +2843,17 @@
           const ocrPages = data.ocr && Array.isArray(data.ocr.pages_ocr)
             ? data.ocr.pages_ocr.length
             : 0;
-          const ocrSummary = ocrPages > 0
-            ? " · OCR 页 " + ocrPages + (data.ocr.used ? "（已识别）" : "（未入库）")
-            : "";
+          const ocrSummary = ocrPages > 0 && data.ocr.used ? "\n已识别 " + ocrPages + " 页图片文字。" : "";
           setUploadState(
             "success",
-            statusLabel + " · " + data.doc_id + "\n" +
-            "部门 " + data.dept_id + " · 切块 " + data.chunk_count +
-            " · 父块 " + data.parent_count + " · 写入 " + data.written_points +
-            " · 停用 " + data.deactivated_points + " · " + data.elapsed_seconds + "s" +
-            ocrSummary +
+            statusLabel + " · " + file.name + ocrSummary +
             (warnings.length ? "\n" + warnings.join("\n") : "")
           );
 
           // 上传成功后刷新部门列表，并保持选中刚上传的部门。
           // 先登记到本地集合，即使这次聚合查询短暂失败，选项也不会被刷掉。
           localDepartments.add(deptId);
-          await refreshDepartments({ selected: deptId });
+          await refreshDepartments();
         } catch (err) {
           if (isAuthError(err)) return;
           setUploadState("error", "上传失败：" + (err.message || String(err)));
@@ -3866,11 +2868,8 @@
         if (file) uploadFile(file);
       });
 
-      dropZone.addEventListener("keydown", function (event) {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          if (!uploading) fileInput.click();
-        }
+      dropZone.addEventListener("click", function () {
+        if (!uploading && !confirmingUpload) fileInput.click();
       });
 
       ["dragenter", "dragover"].forEach(function (name) {
@@ -3896,6 +2895,17 @@
       // -----------------------------------------------------------------
       // SSE 流解析
       // -----------------------------------------------------------------
+      const statusMessages = {
+        start: "正在处理问题…",
+        condense: "正在理解问题…",
+        retrieve: "正在查找部门资料…",
+        evaluate: "正在核对资料…",
+        rewrite: "正在尝试查找更多资料…",
+        generate: "正在整理回答…",
+        abstain: "正在整理查找结果…",
+        end: "正在整理查找结果…"
+      };
+
       function handleSSEFrame(frame, ai, state) {
         let eventName = "message";
         const dataLines = [];
@@ -3920,7 +2930,7 @@
         }
 
         if (eventName === "status") {
-          showStatus(data.message || "正在处理…");
+          showStatus(statusMessages[data.node] || "正在处理问题…");
           return;
         }
 
@@ -3943,6 +2953,7 @@
 
         if (eventName === "done") {
           state.doneReceived = true;
+          ai.finalized = true;
           state.verdict = data.is_relevant || null;
           hideStatus();
           ai.bubble.classList.remove("typing");
@@ -3952,33 +2963,36 @@
               ai.content.textContent = "未能在知识库中找到足够相关的资料。";
               ai.content.classList.add("is-placeholder");
             } else {
-              ai.content.textContent = "（模型未返回内容）";
+              ai.content.textContent = "没有收到回答，请再试一次。";
               ai.content.classList.add("is-placeholder");
             }
           } else {
             // done 到达时补一次最终渲染，避免最后一帧还在 rAF 队列里
-            renderMarkdown(ai.content, ai.rawText);
+            if (data.timed_out) {
+              ai.content.classList.add("whitespace-pre-wrap");
+              ai.content.textContent = ai.rawText;
+            } else {
+              const showPanel = data.citations && data.citations.length;
+              renderMarkdown(ai.content, showPanel ? answerBody(ai.rawText) : ai.rawText);
+            }
+            renderSources(ai, data);
           }
 
-          const meta = document.createElement("div");
-          meta.className = "msg-meta";
-          let metaText =
-            "is_relevant=" + (data.is_relevant || "-") +
-            " · retry_count=" + (data.retry_count != null ? data.retry_count : 0) +
-            " · thread=" + (data.thread_id || currentThreadId);
-          const usage = data.context_usage || {};
-          if (usage.kept_blocks != null) {
-            metaText += " · 上下文 " + usage.kept_blocks + " 块/" +
-              usage.used_tokens + " tokens";
-            if (usage.truncated) {
-              metaText += "（已裁剪 " + usage.dropped_blocks + " 块）";
-            }
+          const lastRun = (data.retrieval_runs || []).at(-1);
+          if (lastRun && lastRun.failed_routes && lastRun.failed_routes.length) {
+            const note = document.createElement("p");
+            note.className = "msg-meta";
+            note.textContent = lastRun.failed_routes.includes("vector")
+              ? "本次仅按关键词查找，可能遗漏不同表述的资料。"
+              : "本次仅按语义查找，可能遗漏编号或专有名词。";
+            ai.wrapper.appendChild(note);
           }
           if (data.query_condensed) {
-            metaText += " · 已结合上文补全查询";
+            const note = document.createElement("p");
+            note.className = "msg-meta";
+            note.textContent = "已结合前面的对话";
+            ai.wrapper.appendChild(note);
           }
-          meta.textContent = metaText;
-          ai.wrapper.appendChild(meta);
           scrollToBottom();
           return;
         }
@@ -4048,10 +3062,10 @@
         autoResizeQuestionInput();
         addMessage("user", question);
 
-        const ai = addMessage("ai", "正在思考…");
+        const ai = addMessage("ai", "正在查找资料");
         ai.bubble.classList.add("typing");
         ai.content.classList.add("is-placeholder");
-        showStatus("已连接，正在处理问题…");
+        showStatus("正在处理问题…");
         setBusy(true);
         chatController = new AbortController();
 
@@ -4079,8 +3093,7 @@
           hideStatus();
           ai.bubble.classList.remove("typing");
 
-          const placeholder = ai.content.textContent === "正在思考…";
-          if (placeholder) {
+          if (ai.content.classList.contains("is-placeholder")) {
             ai.row.remove();
           }
           addError(err.message || String(err));
@@ -4089,9 +3102,30 @@
           hideStatus();
           ai.bubble.classList.remove("typing");
           setBusy(false);
-          questionInput.focus();
+          if (document.activeElement === document.body && !appShell.inert) {
+            questionInput.focus();
+          }
         }
       }
+
+      toolsToggle.addEventListener("click", function () {
+        const open = !libraryPanel.classList.contains("is-open");
+        setSidebarOpen(open);
+        if (open) chatNav.focus();
+      });
+
+      chatNav.addEventListener("click", function () {
+        setSidebarOpen(false);
+        questionInput.focus();
+      });
+
+      newChatBtn.addEventListener("click", function () {
+        if (busy) return;
+        resetSessionForDept(deptSelect.value);
+        questionInput.value = "";
+        autoResizeQuestionInput();
+        questionInput.focus();
+      });
 
       sendBtn.addEventListener("click", sendQuestion);
       questionInput.addEventListener("input", autoResizeQuestionInput);
@@ -4103,7 +3137,7 @@
         }
       });
 
-      // 切换部门：同一 thread_id 会携带旧部门上下文，因此强制开启新会话
+      // 服务端按部门隔离历史。切换时同步清空界面，避免在新部门显示上一个部门的回答。
       deptSelect.addEventListener("change", function () {
         if (busy || uploading || !isAdminUser()) return;
         resetSessionForDept(deptSelect.value);
@@ -4120,15 +3154,18 @@
 
       newDeptBtn.addEventListener("click", showCustomDept);
       customDeptConfirm.addEventListener("click", commitCustomDept);
-      customDeptCancel.addEventListener("click", hideCustomDept);
+      customDeptCancel.addEventListener("click", function () {
+        hideCustomDept();
+        newDeptBtn.focus();
+      });
       deptRetryBtn.addEventListener("click", function () {
-        refreshDepartments({ selected: deptSelect.value });
+        refreshDepartments();
       });
 
       // 回到页面时同步一次：其他标签页新建的部门也能及时出现在下拉框里
       document.addEventListener("visibilitychange", function () {
         if (document.visibilityState === "visible" && !busy && !uploading) {
-          refreshDepartments({ selected: deptSelect.value });
+          refreshDepartments();
         }
       });
 
@@ -4139,6 +3176,7 @@
         } else if (event.key === "Escape") {
           event.preventDefault();
           hideCustomDept();
+          newDeptBtn.focus();
         }
       });
 
@@ -4209,6 +3247,9 @@
       docsModal.addEventListener("click", function (event) {
         if (event.target === docsModal) closeDocsModal();
       });
+      usersModal.addEventListener("click", function (event) {
+        if (event.target === usersModal) closeUsersModal();
+      });
       moveModal.addEventListener("click", function (event) {
         if (event.target === moveModal) closeMoveModal();
       });
@@ -4216,7 +3257,14 @@
         if (event.target === confirmModal) settleConfirm(false);
       });
 
+      document.addEventListener("click", function (event) {
+        if (appShell.contains(event.target) && !libraryPanel.contains(event.target) && !toolsToggle.contains(event.target)) {
+          setSidebarOpen(false);
+        }
+      });
+
       document.addEventListener("keydown", function (event) {
+        if (event.defaultPrevented) return;
         if (event.key === "Escape") {
           if (!confirmModal.classList.contains("hidden")) {
             event.preventDefault();
@@ -4236,17 +3284,36 @@
           if (!usersModal.classList.contains("hidden")) {
             event.preventDefault();
             closeUsersModal();
+            return;
           }
-        } else if (event.key === "Enter" && !confirmModal.classList.contains("hidden")) {
-          event.preventDefault();
-          settleConfirm(true);
+          if (!appShell.inert && libraryPanel.classList.contains("is-open") && toolsToggle.getClientRects().length) {
+            event.preventDefault();
+            setSidebarOpen(false);
+            toolsToggle.focus();
+          }
+        } else if (event.key === "Tab") {
+          const dialog = topDialog();
+          if (!dialog) return;
+          const focusable = Array.from(
+            dialog.querySelectorAll("button:not(:disabled), input:not(:disabled), summary")
+          ).filter(function (control) {
+            return control.getClientRects().length;
+          });
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
         }
       });
 
       // -----------------------------------------------------------------
       // 初始化
       // -----------------------------------------------------------------
-      deptLabel.textContent = deptSelect.value;
       updateEmptyState();
       autoResizeQuestionInput();
 

@@ -8,12 +8,12 @@
 
 文档版本控制策略（软删除）：
 - 同一文档的多个版本共用稳定的 ``doc_id``；
-- 每次入库计算内容哈希 ``doc_hash``，与当前有效版本一致时直接返回“未修改”；
-- 内容变化时，先把该文档旧版本的所有点置为 ``is_active=False``，再写入新版本；
+- 入库指纹和分块数量均与当前有效版本一致时直接返回“未修改”；
+- 分批暂存独立新点，确认写入后切换版本，失败时尝试恢复旧版本。
 - 检索默认只返回 ``is_active=True`` 的点，旧版本数据仍保留在库中，便于审计或回滚。
 
 注意：
-- 本模块使用逻辑隔离，适合单部门数据量中部门数量多、等的场景；
+- 本模块通过元数据进行逻辑隔离，使用进程内锁协调文档更新；
 - 若某个部门的数据量或合规要求极高，可扩展为“独立 Collection”物理隔离方案。
 """
 
@@ -23,20 +23,21 @@ import hashlib
 import logging
 import threading
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
     FieldCondition,
     Filter,
-    HasIdCondition,
     MatchValue,
     PayloadSchemaType,
     PointStruct,
+    UpdateStatus,
     VectorParams,
 )
 
@@ -88,6 +89,21 @@ IS_ACTIVE_FIELD = "is_active"  # 是否为当前有效版本；旧版本软删�
 # payload 中用于展示的字段名
 FILENAME_FIELD = "filename"    # 原始文件名；历史数据可能没有该字段
 INDEXED_AT_FIELD = "indexed_at"  # 最近一次入库时间（UTC ISO 8601）
+
+
+# 进程内固定数量的锁，不随文档数增长。迁移按槽号升序获取两边的锁。
+_WRITE_LOCKS = [threading.Lock() for _ in range(256)]
+# 只在部门版本切换和读取时使用，不包含 Embedding 及批量暂存。
+_VIEW_LOCKS = [threading.RLock() for _ in range(128)]
+
+
+@contextmanager
+def _lock_keys(locks: list, *keys: object) -> Iterator[None]:
+    slots = sorted({hash(key) % len(locks) for key in keys})
+    with ExitStack() as stack:
+        for slot in slots:
+            stack.enter_context(locks[slot])
+        yield
 
 
 class DocumentNotFoundError(LookupError):
@@ -153,12 +169,9 @@ class QdrantRetriever:
                 prefer_grpc=settings.qdrant_prefer_grpc,
             )
 
-        # BM25 索引按部门懒加载并常驻内存；文档写入/删除/迁移时整体失效，
-        # 保证关键词检索与向量检索看到同一份有效数据。
-        # 注意：索引是进程内缓存，多 worker 部署时需改用外部搜索引擎。
-        self._bm25_lock = threading.Lock()
-        self._bm25_cache: dict[str, tuple[int, BM25Index]] = {}
-        self._bm25_version = 0
+        # 单进程内按部门缓存，写入、删除及迁移时仅失效受影响部门。
+        self._bm25_cache: dict[str, BM25Index] = {}
+        self._view_revisions: dict[str, int] = {}
 
         # 初始化阶段完成集合创建、维度校验和过滤字段索引
         try:
@@ -256,9 +269,8 @@ class QdrantRetriever:
             doc_id: 文档稳定标识（如文件名、业务主键或文档 UUID）。
                 同一文档的多个版本必须使用同一个 ``doc_id``；
                 未显式传入时读取 ``docs`` 中统一的 ``doc_id``。
-            doc_hash: 文档内容哈希。建议在解析/切块前对原始文件字节计算，
-                这样调整切块参数不会误判为“内容已修改”；
-                未传入时基于子块文本自动计算。
+            doc_hash: 入库版本指纹，上传接口传入 ingest_hash。
+                未传入时基于子块内容自动计算。
             filename: 上传时的原始文件名，写入 payload 供文档管理页展示；
                 历史数据没有该字段时，展示层会回退到 ``doc_id``。
 
@@ -271,11 +283,9 @@ class QdrantRetriever:
             EmbeddingServiceError: 向量化失败。
 
         说明：
-            - 哈希与当前有效版本一致时不会重复写入，返回 ``unchanged``，
+            - 哈希与有效点数均匹配时不会重复写入，返回 ``unchanged``，
               调用方可直接使用 ``result.message`` 提示用户“未修改”；
-            - 哈希变化时先把旧版本的所有点置为 ``is_active=False``，再写入新版本；
-            - Qdrant 不提供跨点的比较并交换事务，并发上传同一 ``doc_id`` 时，
-              建议由 API 层按文档维度串行化。
+            - 单进程内按部门和文档串行写入。暂存批次不可检索，全部成功后再发布。
         """
         if not isinstance(docs, list):
             raise TypeError(f"docs 必须是列表，实际类型：{type(docs).__name__}")
@@ -286,7 +296,7 @@ class QdrantRetriever:
         normalized_hash = self._resolve_doc_hash(docs, doc_hash)
 
         # 1. 先完成全部字段校验和 payload 组装，避免向量化后才发现参数错误
-        texts, payloads, point_ids = self._prepare_points(
+        texts, payloads = self._prepare_points(
             docs, normalized_doc_id, normalized_hash, filename
         )
 
@@ -297,102 +307,27 @@ class QdrantRetriever:
             )
         normalized_dept_id = next(iter(dept_ids))
 
-        # 2. 检查当前有效版本：哈希一致则直接提示未修改
-        active_payload = self._get_active_version_payload(
-            normalized_dept_id, normalized_doc_id
-        )
-
-        if (
-            active_payload is not None
-            and active_payload.get(DOC_HASH_FIELD) == normalized_hash
-        ):
-            active_count = self._count_active_version(
-                normalized_dept_id, normalized_doc_id
-            )
-            if active_count == len(docs):
-                logger.info(
-                    "文档内容未修改，跳过入库：dept_id=%s, doc_id=%s, doc_hash=%s",
-                    normalized_dept_id,
-                    normalized_doc_id,
-                    normalized_hash,
-                )
+        with _lock_keys(_WRITE_LOCKS, (normalized_dept_id, normalized_doc_id)):
+            old_ids, hashes = self._active_snapshot(normalized_dept_id, normalized_doc_id)
+            if hashes == {normalized_hash} and len(old_ids) == len(docs):
                 return DocumentUpsertResult(
-                    doc_id=normalized_doc_id,
-                    doc_hash=normalized_hash,
-                    status="unchanged",
-                    written_points=0,
-                    deactivated_points=0,
+                    doc_id=normalized_doc_id, doc_hash=normalized_hash, status="unchanged",
+                    written_points=0, deactivated_points=0,
                 )
 
-            # 极端情况：上次写入中途失败，哈希一致但分块缺失，需要重新写入修复
-            logger.warning(
-                "哈希一致但有效分块数异常（期望 %d，实际 %d），将重新写入："
-                "dept_id=%s, doc_id=%s",
-                len(docs),
-                active_count,
-                normalized_dept_id,
-                normalized_doc_id,
+            vectors = self._embedding.embed_texts(texts)
+            if len(vectors) != len(texts):
+                raise RuntimeError("Embedding 返回数量与切块数量不一致")
+            points = [
+                PointStruct(id=str(uuid.uuid4()), vector=vec, payload=payload)
+                for vec, payload in zip(vectors, payloads, strict=True)
+            ]
+            self._publish(points, old_ids, normalized_doc_id, normalized_dept_id)
+            return DocumentUpsertResult(
+                doc_id=normalized_doc_id, doc_hash=normalized_hash,
+                status="updated" if old_ids else "created",
+                written_points=len(points), deactivated_points=len(old_ids),
             )
-
-        status: Literal["created", "updated"] = (
-            "updated" if active_payload is not None else "created"
-        )
-
-        # 3. 先向量化，再软删除旧版本：
-        #    如果 Embedding 调用失败，旧版本仍然有效，不会导致文档在检索中消失
-        vectors = self._embedding.embed_texts(texts)
-        if len(vectors) != len(texts):
-            raise RuntimeError(
-                f"Embedding 返回数量异常：期望 {len(texts)} 条，实际 {len(vectors)} 条"
-            )
-
-        points = [
-            PointStruct(id=point_id, vector=vector, payload=payload)
-            for point_id, vector, payload in zip(
-                point_ids, vectors, payloads, strict=True
-            )
-        ]
-
-        # 4. 软删除旧版本：只把该部门、该文档的有效点置为 is_active=False。
-        #    本次要写入的点 ID 必须排除在外——版本之间未改动的分块 ID 相同，
-        #    若先停用再 upsert，它们会被重新置为 True，导致统计和状态不一致。
-        deactivated_points = 0
-        if active_payload is not None:
-            deactivated_points = self._deactivate_active_version(
-                normalized_dept_id,
-                normalized_doc_id,
-                keep_point_ids=point_ids,
-            )
-
-        # 分批写入，wait=True 保证写入后立即可检索
-        for start in range(0, len(points), UPSERT_BATCH_SIZE):
-            self._client.upsert(
-                collection_name=self._collection_name,
-                points=points[start : start + UPSERT_BATCH_SIZE],
-                wait=True,
-            )
-
-        # 数据已变化，下一次 BM25 检索时按需重建索引
-        self._invalidate_bm25_cache()
-
-        logger.info(
-            "文档写入完成：collection=%s, dept_id=%s, doc_id=%s, "
-            "状态=%s, 新版本点数=%d, 停用旧版本点数=%d",
-            self._collection_name,
-            normalized_dept_id,
-            normalized_doc_id,
-            status,
-            len(points),
-            deactivated_points,
-        )
-
-        return DocumentUpsertResult(
-            doc_id=normalized_doc_id,
-            doc_hash=normalized_hash,
-            status=status,
-            written_points=len(points),
-            deactivated_points=deactivated_points,
-        )
 
     def _prepare_points(
         self,
@@ -400,15 +335,11 @@ class QdrantRetriever:
         doc_id: str,
         doc_hash: str,
         filename: str | None = None,
-    ) -> tuple[list[str], list[dict], list[str]]:
-        """校验子块字段，生成文本、payload 与确定性点 ID。"""
+    ) -> tuple[list[str], list[dict]]:
+        """校验所有字段，暂存分块没有生效标记，避免半成品被检索。"""
         texts: list[str] = []
         payloads: list[dict] = []
-        point_ids: list[str] = []
-
-        # 记录 (dept_id, doc_id, parent_id, text) 在本次批次中的出现次数，
-        # 保证完全相同的子块也能获得不同 ID，同时保持相同输入下的幂等性
-        occurrences: dict[tuple[str, str, str, str], int] = {}
+        indexed_at = datetime.now(timezone.utc).isoformat()
 
         for index, doc in enumerate(docs):
             if not isinstance(doc, dict):
@@ -438,27 +369,20 @@ class QdrantRetriever:
             if not isinstance(parent_text, str) or not parent_text.strip():
                 raise ValueError(f"第 {index} 条文档的 parent_text 不能为空")
 
-            key = (dept_id, doc_id, parent_id, text)
-            occurrence = occurrences.get(key, 0)
-            occurrences[key] = occurrence + 1
-
             # payload 保留子块的全部字段，并补齐版本控制字段
             payload = dict(doc)
             payload[DEPT_ID_FIELD] = dept_id
             payload[DOC_ID_FIELD] = doc_id
             payload[DOC_HASH_FIELD] = doc_hash
-            payload[IS_ACTIVE_FIELD] = True
-            payload[INDEXED_AT_FIELD] = datetime.now(timezone.utc).isoformat()
+            payload.pop(IS_ACTIVE_FIELD, None)
+            payload[INDEXED_AT_FIELD] = indexed_at
             if filename:
                 payload[FILENAME_FIELD] = filename
 
             payloads.append(payload)
             texts.append(text)
-            point_ids.append(
-                self._make_point_id(dept_id, doc_id, parent_id, text, occurrence)
-            )
 
-        return texts, payloads, point_ids
+        return texts, payloads
 
     # ------------------------------------------------------------------
     # 检索
@@ -469,6 +393,8 @@ class QdrantRetriever:
         dept_id: str,
         top_k: int = 10,
         is_active: bool = True,
+        *,
+        metadata_filter: Filter | None = None,
     ) -> list[dict]:
         """按部门隔离检索相似子块，默认只返回当前有效版本。
 
@@ -479,6 +405,7 @@ class QdrantRetriever:
             is_active: 版本过滤。
                 - ``True``（默认）: 只检索 ``is_active=True`` 的当前有效版本；
                 - ``False``: 只检索已软删除的历史版本，供审计/回溯使用。
+            metadata_filter: 附加的元数据条件，在 Top-K 前生效。不能替换租户过滤。
 
         Returns:
             匹配的子块列表。每个元素包含该子块的原始 payload 字段，
@@ -515,18 +442,20 @@ class QdrantRetriever:
                     key=IS_ACTIVE_FIELD,
                     match=MatchValue(value=is_active),
                 ),
+                *([metadata_filter] if metadata_filter is not None else []),
             ]
         )
 
         # 3. 向量检索
-        response = self._client.query_points(
-            collection_name=self._collection_name,
-            query=query_vector,
-            query_filter=tenant_filter,
-            limit=effective_top_k,
-            with_payload=True,
-            with_vectors=False,
-        )
+        with _lock_keys(_VIEW_LOCKS, normalized_dept_id):
+            response = self._client.query_points(
+                collection_name=self._collection_name,
+                query=query_vector,
+                query_filter=tenant_filter,
+                limit=effective_top_k,
+                with_payload=True,
+                with_vectors=False,
+            )
 
         results: list[dict] = []
         for point in response.points:
@@ -611,17 +540,23 @@ class QdrantRetriever:
         )
         return results
 
+    def view_revision(self, dept_id: str) -> int:
+        """本实例的部门变更序号。用于判断并行召回期间是否发生了版本切换。"""
+        dept = self._validate_dept_id(dept_id)
+        with _lock_keys(_VIEW_LOCKS, dept):
+            return self._view_revisions.get(dept, 0)
+
+    def _invalidate_view(self, dept_id: str) -> None:
+        # 调用方持有该部门视图锁。写入结果不确定时也应使已有读结果失效。
+        self._bm25_cache.pop(dept_id, None)
+        self._view_revisions[dept_id] = self._view_revisions.get(dept_id, 0) + 1
+
     def _get_bm25_index(self, dept_id: str) -> BM25Index:
         """获取该部门的 BM25 索引，必要时从 Qdrant 重建。"""
-        with self._bm25_lock:
-            cached = self._bm25_cache.get(dept_id)
-            if cached is not None and cached[0] == self._bm25_version:
-                return cached[1]
-
-            chunks = self._load_active_chunks(dept_id)
-            index = BM25Index(chunks)
-            self._bm25_cache[dept_id] = (self._bm25_version, index)
-            return index
+        with _lock_keys(_VIEW_LOCKS, dept_id):
+            if dept_id not in self._bm25_cache:
+                self._bm25_cache[dept_id] = BM25Index(self._load_active_chunks(dept_id))
+            return self._bm25_cache[dept_id]
 
     def _load_active_chunks(self, dept_id: str) -> list[dict]:
         """读取该部门当前有效版本的全部分块 payload，用于构建 BM25 索引。"""
@@ -678,12 +613,6 @@ class QdrantRetriever:
             "BM25 语料加载完成：dept_id=%s, 分块=%d", dept_id, len(chunks)
         )
         return chunks
-
-    def _invalidate_bm25_cache(self) -> None:
-        """文档发生写操作后使所有 BM25 索引失效。"""
-        with self._bm25_lock:
-            self._bm25_version += 1
-            self._bm25_cache.clear()
 
     # ------------------------------------------------------------------
     # 部门聚合
@@ -868,9 +797,7 @@ class QdrantRetriever:
     ) -> int:
         """把文档当前有效版本迁移到另一个部门。
 
-        迁移会复用原有向量，不重新调用 Embedding，但会按新部门重写点 ID：
-        点 ID 的哈希包含 ``dept_id``，如果只改 payload 而不改点 ID，将来向原部门
-        重新上传同样内容时会生成相同的旧点 ID，upsert 会把已迁移的点覆盖回原部门。
+        迁移复用原有向量，使用新点 ID 暂存并发布目标版本。
 
         安全约束：
         - 必须同时提供当前部门 ``dept_id``，避免只凭 ``doc_id`` 误改其他租户的数据
@@ -899,6 +826,12 @@ class QdrantRetriever:
         if source_dept == target_dept:
             raise ValueError("目标部门与当前部门相同")
 
+        with _lock_keys(
+            _WRITE_LOCKS, (source_dept, normalized_doc_id), (target_dept, normalized_doc_id)
+        ):
+            return self._move_locked(normalized_doc_id, source_dept, target_dept)
+
+    def _move_locked(self, normalized_doc_id: str, source_dept: str, target_dept: str) -> int:
         source_filter = self._active_document_filter(
             source_dept,
             normalized_doc_id,
@@ -960,90 +893,26 @@ class QdrantRetriever:
                 f"部门 {source_dept} 下不存在有效文档 {normalized_doc_id}"
             )
 
-        # 2. 重写点 ID。
-        #    点 ID 的哈希包含 dept_id：如果只改 payload 而不改点 ID，
-        #    将来向原部门重新上传同样内容时会生成相同的旧点 ID，
-        #    upsert 会把已经迁移到新部门的点“覆盖”回原部门。
-        #    occurrence 用于区分同一父块内完全相同的子块，规则与写入时一致。
-        occurrences: dict[tuple[str, str], int] = {}
+        if len(source_points) != source_count:
+            raise RuntimeError("迁移读取的分块数与源文档不一致")
         new_points: list[PointStruct] = []
         old_ids: list = []
-
         for point in source_points:
             payload = dict(point.payload or {})
-            parent_id = payload.get("parent_id")
-            text = payload.get("text")
-
-            if not isinstance(parent_id, str) or not parent_id.strip():
-                raise ValueError("文档分块缺少 parent_id，无法迁移")
-            if not isinstance(text, str) or not text.strip():
-                raise ValueError("文档分块缺少 text，无法迁移")
-
-            key = (parent_id, text)
-            occurrence = occurrences.get(key, 0)
-            occurrences[key] = occurrence + 1
-
-            new_id = self._make_point_id(
-                target_dept,
-                normalized_doc_id,
-                parent_id,
-                text,
-                occurrence,
-            )
+            if (payload.get(DEPT_ID_FIELD) != source_dept
+                    or payload.get(DOC_ID_FIELD) != normalized_doc_id
+                    or payload.get(IS_ACTIVE_FIELD) is not True):
+                raise RuntimeError("迁移读取到与源文档不一致的分块")
             payload[DEPT_ID_FIELD] = target_dept
+            payload.pop(IS_ACTIVE_FIELD)
             new_points.append(
-                PointStruct(
-                    id=new_id,
-                    vector=point.vector,
-                    payload=payload,
-                )
+                PointStruct(id=str(uuid.uuid4()), vector=point.vector, payload=payload)
             )
             old_ids.append(point.id)
 
-        # 3. 先写入新点，再停用并删除旧点：
-        #    写入失败时源部门数据仍然有效，不会出现“文档消失”。
-        written_ids: list = []
-        try:
-            for start in range(0, len(new_points), UPSERT_BATCH_SIZE):
-                batch = new_points[start : start + UPSERT_BATCH_SIZE]
-                self._client.upsert(
-                    collection_name=self._collection_name,
-                    points=batch,
-                    wait=True,
-                )
-                written_ids.extend(item.id for item in batch)
-        except Exception:
-            self._rollback_new_points(written_ids, normalized_doc_id)
-            raise
+        self._publish(new_points, old_ids, normalized_doc_id, source_dept, target_dept)
 
-        # 4. 停用旧点；失败时回滚新点，保证源部门仍可检索
-        try:
-            self._client.set_payload(
-                collection_name=self._collection_name,
-                payload={IS_ACTIVE_FIELD: False},
-                points=old_ids,
-                wait=True,
-            )
-        except Exception:
-            try:
-                self._client.set_payload(
-                    collection_name=self._collection_name,
-                    payload={IS_ACTIVE_FIELD: True},
-                    points=old_ids,
-                    wait=True,
-                )
-            except Exception:
-                logger.exception(
-                    "迁移失败后恢复源部门分块状态失败：doc_id=%s",
-                    normalized_doc_id,
-                )
-            self._rollback_new_points(written_ids, normalized_doc_id)
-            raise
-
-        # 迁移已生效（新旧部门数据均已写好），下次检索时重建 BM25 索引
-        self._invalidate_bm25_cache()
-
-        # 5. 删除旧点只是清理工作。即使失败，旧点已经是 is_active=False，
+        # 删除旧点只是清理工作。即使失败，旧点已经停用，
         #    不会出现在检索或文档列表中，可稍后手动清理。
         try:
             self._client.delete(
@@ -1075,9 +944,7 @@ class QdrantRetriever:
     ) -> int:
         """删除文档在该部门下的**所有版本**（含历史版本）。
 
-        与版本更新时的软删除不同，这里会真正从集合中移除向量点：
-        文档管理页的“删除”语义是“从知识库移除”，保留不可见的历史点
-        只会持续占用存储，并且重新上传同内容时会复用这些点 ID，语义混乱。
+        文档管理页的“删除”会从集合中移除该文档的有效点和历史点。
 
         安全约束：
         - 必须提供 ``dept_id``，避免只凭 ``doc_id`` 误删其他租户的同名文档；
@@ -1098,57 +965,86 @@ class QdrantRetriever:
         normalized_doc_id = self._validate_doc_id(doc_id)
         normalized_dept = self._validate_dept_id(dept_id)
 
-        doc_filter = self._document_filter(normalized_dept, normalized_doc_id)
-        point_count = int(
-            self._client.count(
-                collection_name=self._collection_name,
-                count_filter=doc_filter,
-                exact=True,
-            ).count
-        )
-        if point_count == 0:
-            raise DocumentNotFoundError(
-                f"部门 {normalized_dept} 下不存在文档 {normalized_doc_id}"
-            )
+        with _lock_keys(_WRITE_LOCKS, (normalized_dept, normalized_doc_id)):
+            doc_filter = self._document_filter(normalized_dept, normalized_doc_id)
+            point_count = int(self._client.count(
+                collection_name=self._collection_name, count_filter=doc_filter, exact=True
+            ).count)
+            if point_count == 0:
+                raise DocumentNotFoundError(
+                    f"部门 {normalized_dept} 下不存在文档 {normalized_doc_id}"
+                )
+            with _lock_keys(_VIEW_LOCKS, normalized_dept):
+                try:
+                    self._check_write(self._client.delete(
+                        collection_name=self._collection_name,
+                        points_selector=doc_filter, wait=True,
+                    ))
+                finally:
+                    self._invalidate_view(normalized_dept)
+            return point_count
 
-        self._client.delete(
+    @staticmethod
+    def _check_write(result: Any) -> None:
+        """wait=True 仍可能只收到已受理或超时状态，不能当作发布成功。"""
+        if result.status != UpdateStatus.COMPLETED:
+            raise RuntimeError(f"Qdrant 写入未确认完成，状态为 {result.status}")
+
+    def _set_active(self, ids: list, value: bool) -> None:
+        self._check_write(self._client.set_payload(
             collection_name=self._collection_name,
-            points_selector=doc_filter,
-            wait=True,
-        )
+            payload={IS_ACTIVE_FIELD: value}, points=ids, wait=True,
+        ))
 
-        # 数据已变化，下一次 BM25 检索时按需重建索引
-        self._invalidate_bm25_cache()
-
-        logger.info(
-            "文档删除完成：collection=%s, dept_id=%s, doc_id=%s, 删除点数=%d",
-            self._collection_name,
-            normalized_dept,
-            normalized_doc_id,
-            point_count,
-        )
-        return point_count
-
-    def _rollback_new_points(
-        self,
-        point_ids: list,
-        doc_id: str,
+    def _publish(
+        self, points: list[PointStruct], old_ids: list, doc_id: str, *departments: str,
     ) -> None:
-        """迁移失败时尽力删除已写入的新点，避免留下半迁移数据。"""
-        if not point_ids:
-            return
+        """暂存、发布、补偿。独立 ID 保证清理时不会删除旧版本或其他部门的点。
+
+        本进程的检索读锁仅覆盖最终切换。Qdrant 多次写入并非跨进程事务，
+        进程崩溃或数据库持续不可用时仍需人工核对。
+        """
+        new_ids = [point.id for point in points]
         try:
-            self._client.delete(
-                collection_name=self._collection_name,
-                points_selector=point_ids,
-                wait=True,
-            )
+            for start in range(0, len(points), UPSERT_BATCH_SIZE):
+                self._check_write(self._client.upsert(
+                    collection_name=self._collection_name,
+                    points=points[start : start + UPSERT_BATCH_SIZE], wait=True,
+                ))
         except Exception:
-            logger.exception(
-                "迁移回滚失败，可能残留半迁移分块：doc_id=%s, 点数=%d",
-                doc_id,
-                len(point_ids),
-            )
+            # 请求超时也可能已经落盘，清理本次分配的全部 ID。
+            self._rollback_new_points(new_ids, doc_id)
+            raise
+
+        with _lock_keys(_VIEW_LOCKS, *departments):
+            try:
+                self._set_active(new_ids, True)
+                if old_ids:
+                    self._set_active(old_ids, False)
+            except Exception:
+                if old_ids:
+                    try:
+                        self._set_active(old_ids, True)
+                    except Exception:
+                        logger.exception("恢复旧版本失败，需人工核对：doc_id=%s", doc_id)
+                self._rollback_new_points(new_ids, doc_id)
+                raise
+            finally:
+                for dept_id in departments:
+                    self._invalidate_view(dept_id)
+
+    def _rollback_new_points(self, point_ids: list, doc_id: str) -> None:
+        """尽力撤回写入，数据库不可用时保留明确的人工核对日志。"""
+        try:
+            self._check_write(self._client.delete(
+                collection_name=self._collection_name, points_selector=point_ids, wait=True,
+            ))
+        except Exception:
+            logger.exception("撤回新版本失败，需人工核对：doc_id=%s, 点数=%d", doc_id, len(point_ids))
+            try:
+                self._set_active(point_ids, False)
+            except Exception:
+                logger.exception("停用残余新分块失败：doc_id=%s", doc_id)
 
     # ------------------------------------------------------------------
     # 版本控制
@@ -1212,85 +1108,22 @@ class QdrantRetriever:
         canonical = "\x1e".join(texts)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    def _get_active_version_payload(
-        self,
-        dept_id: str,
-        doc_id: str,
-    ) -> dict | None:
-        """读取该文档当前有效版本的分块 payload（只取 1 条）。"""
-        points, _ = self._client.scroll(
-            collection_name=self._collection_name,
-            scroll_filter=self._active_document_filter(dept_id, doc_id),
-            limit=1,
-            with_payload=[DOC_HASH_FIELD],
-            with_vectors=False,
-        )
-        if not points:
-            return None
-        return dict(points[0].payload or {})
-
-    def _count_active_version(self, dept_id: str, doc_id: str) -> int:
-        """统计该文档当前有效版本的分块数量。"""
-        result = self._client.count(
-            collection_name=self._collection_name,
-            count_filter=self._active_document_filter(dept_id, doc_id),
-            exact=True,
-        )
-        return int(result.count)
-
-    def _deactivate_active_version(
-        self,
-        dept_id: str,
-        doc_id: str,
-        *,
-        keep_point_ids: Sequence[str] = (),
-    ) -> int:
-        """软删除该文档的旧版本分块，返回实际被停用的点数量。
-
-        Args:
-            dept_id: 部门 ID。
-            doc_id: 文档稳定标识。
-            keep_point_ids: 本次新版本会写入的点 ID。这些点与旧版本内容完全
-                相同，会被 upsert 覆盖并保持有效，因此不能停用；否则
-                ``is_active`` 状态与统计结果会与预期不一致。
-        """
-        target_filter = self._active_document_filter(
-            dept_id,
-            doc_id,
-            exclude_point_ids=keep_point_ids,
-        )
-        deactivated = int(
-            self._client.count(
+    def _active_snapshot(self, dept_id: str, doc_id: str) -> tuple[list, set]:
+        """读取有效点 ID 供版本切换和失败恢复，同时核对每个点的版本哈希。"""
+        ids, hashes = [], set()
+        offset = None
+        while True:
+            points, offset = self._client.scroll(
                 collection_name=self._collection_name,
-                count_filter=target_filter,
-                exact=True,
-            ).count
-        )
-
-        if deactivated == 0:
-            logger.info(
-                "旧版本无需软删除：dept_id=%s, doc_id=%s（本次全部为重复分块）",
-                dept_id,
-                doc_id,
+                scroll_filter=self._active_document_filter(dept_id, doc_id),
+                limit=DOCUMENT_SCAN_PAGE_SIZE, offset=offset,
+                with_payload=[DOC_HASH_FIELD], with_vectors=False,
             )
-            return 0
-
-        # 用 Filter 批量更新 payload，避免把大量点 ID 拉回客户端
-        self._client.set_payload(
-            collection_name=self._collection_name,
-            payload={IS_ACTIVE_FIELD: False},
-            points=target_filter,
-            wait=True,
-        )
-
-        logger.info(
-            "旧版本已软删除：dept_id=%s, doc_id=%s, 停用点数=%d, 复用点数=%d",
-            dept_id,
-            doc_id,
-            deactivated,
-            len(keep_point_ids),
-        )
-        return deactivated
+            for point in points:
+                ids.append(point.id)
+                hashes.add((point.payload or {}).get(DOC_HASH_FIELD))
+            if offset is None:
+                return ids, hashes
 
     @staticmethod
     def _document_filter(dept_id: str, doc_id: str) -> Filter:
@@ -1313,21 +1146,8 @@ class QdrantRetriever:
         )
 
     @classmethod
-    def _active_document_filter(
-        cls,
-        dept_id: str,
-        doc_id: str,
-        *,
-        exclude_point_ids: Sequence[str] | None = None,
-    ) -> Filter:
-        """构造“部门 + 文档 + 当前有效”的过滤条件。
-
-        ``exclude_point_ids`` 用于排除本次即将重写的点，避免它们被误停用。
-        """
-        must_not: list[HasIdCondition] = []
-        if exclude_point_ids:
-            must_not.append(HasIdCondition(has_id=list(exclude_point_ids)))
-
+    def _active_document_filter(cls, dept_id: str, doc_id: str) -> Filter:
+        """构造部门、文档和当前有效版本的交集。"""
         base = cls._document_filter(dept_id, doc_id)
         return Filter(
             must=[
@@ -1337,7 +1157,6 @@ class QdrantRetriever:
                     match=MatchValue(value=True),
                 ),
             ],
-            must_not=must_not or None,
         )
 
     @staticmethod
@@ -1370,25 +1189,16 @@ class QdrantRetriever:
         location = f"第 {index} 条文档的 " if index is not None else ""
         return normalize_dept_id(dept_id, field=f"{location}dept_id")
 
-    @staticmethod
-    def _make_point_id(
-        dept_id: str,
-        doc_id: str,
-        parent_id: str,
-        text: str,
-        occurrence: int,
-    ) -> str:
-        """生成确定性的 UUID 点 ID。
 
-        相同输入重复入库会得到相同 ID，Qdrant 会覆盖旧点，实现幂等写入；
-        ``doc_id`` 参与哈希，保证不同文档中完全相同的块不会互相覆盖。
-        使用 \\x1f 分隔字段，避免字段拼接产生歧义。
-        """
-        raw = f"{dept_id}\x1f{doc_id}\x1f{parent_id}\x1f{occurrence}\x1f{text}"
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, raw))
+_retriever_init_lock = threading.Lock()
 
 
 @lru_cache(maxsize=1)
-def get_retriever() -> QdrantRetriever:
-    """获取检索器单例，供 API / Agent 层依赖注入。"""
+def _cached_retriever() -> QdrantRetriever:
     return QdrantRetriever()
+
+
+def get_retriever() -> QdrantRetriever:
+    """冷启动也只构造一个检索器，避免并发初次调用各自持有旧缓存。"""
+    with _retriever_init_lock:
+        return _cached_retriever()

@@ -4,8 +4,7 @@
 1. 基于 ``langchain_openai.OpenAIEmbeddings``，兼容所有 OpenAI 协议的
    Embedding 服务（OpenAI、通义千问、智谱、DeepSeek 等）；
 2. 自动按 ``EMBEDDING_BATCH_SIZE`` 分批请求，避免单次请求体过大；
-3. 调用失败时自动重试（默认重试 3 次，即最多请求 4 次），
-   采用指数退避，并输出包含批次、尝试次数和异常信息的错误日志；
+3. 批量写入的暂时性故障按指数退避重试。交互查询仅请求一次，使用独立的短超时；
 4. 延迟初始化客户端：未配置密钥时在首次调用处给出明确提示，
    避免应用在导入阶段直接崩溃。
 """
@@ -65,21 +64,20 @@ class CloudEmbeddingService:
         self._batch_size = max(1, settings.embedding_batch_size)
 
         # 客户端延迟初始化，并使用锁保证多线程下只创建一次
-        self._client: OpenAIEmbeddings | None = None
+        self._clients: dict[float, OpenAIEmbeddings] = {}
         self._client_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # 客户端初始化
     # ------------------------------------------------------------------
-    def _get_client(self) -> OpenAIEmbeddings:
+    def _get_client(self, *, query: bool = False) -> OpenAIEmbeddings:
         """获取（并在必要时创建）LangChain Embedding 客户端。"""
-        if self._client is not None:
-            return self._client
-
+        timeout = settings.embedding_timeout
+        if query:
+            timeout = min(timeout, settings.embedding_query_timeout)
         with self._client_lock:
-            # 双重检查，避免并发场景下重复创建客户端
-            if self._client is not None:
-                return self._client
+            if timeout in self._clients:
+                return self._clients[timeout]
 
             if not settings.embedding_configured:
                 raise EmbeddingConfigurationError(
@@ -87,11 +85,11 @@ class CloudEmbeddingService:
                     "请在 .env 中填写 EMBEDDING_API_KEY 后重启服务。"
                 )
 
-            self._client = OpenAIEmbeddings(
+            client = OpenAIEmbeddings(
                 model=settings.embedding_model,
                 api_key=settings.embedding_api_key.get_secret_value(),
                 base_url=settings.embedding_base_url,
-                request_timeout=settings.embedding_timeout,
+                request_timeout=timeout,
                 # 重试完全由本类接管，关闭 SDK 内置重试，
                 # 避免两层重试叠加导致实际请求次数不可控
                 max_retries=0,
@@ -109,7 +107,8 @@ class CloudEmbeddingService:
                 self._batch_size,
                 settings.embedding_dim,
             )
-            return self._client
+            self._clients[timeout] = client
+            return client
 
     # ------------------------------------------------------------------
     # 对外核心方法
@@ -156,13 +155,14 @@ class CloudEmbeddingService:
     def embed_query(self, text: str) -> list[float]:
         """将单条查询文本转换为向量（检索阶段使用）。
 
-        与 ``embed_texts`` 共享同样的校验与重试策略。
+        单次请求使用查询超时，失败后让混合检索及时降级。
         """
         self._validate_texts([text])
-        client = self._get_client()
+        client = self._get_client(query=True)
         vector = self._call_with_retry(
             lambda: client.embed_query(text),
             description="Embedding 查询向量请求（1 条文本）",
+            max_retries=0,
         )
         self._validate_vectors([vector], expected_count=1)
         return vector
@@ -186,6 +186,7 @@ class CloudEmbeddingService:
         func: Callable[[], T],
         *,
         description: str,
+        max_retries: int | None = None,
     ) -> T:
         """执行一次带指数退避重试的调用。
 
@@ -199,7 +200,7 @@ class CloudEmbeddingService:
         Raises:
             EmbeddingServiceError: 所有重试均失败后抛出，并保留原始异常链。
         """
-        total_attempts = self._max_retries + 1
+        total_attempts = (self._max_retries if max_retries is None else max_retries) + 1
 
         for attempt in range(1, total_attempts + 1):
             try:
@@ -213,19 +214,14 @@ class CloudEmbeddingService:
                     )
                 return result
             except Exception as exc:  # noqa: BLE001 - 需要兜底所有云端调用异常
-                if attempt >= total_attempts:
-                    logger.error(
-                        "%s 调用失败，已重试 %d 次仍未成功：%s: %s",
-                        description,
-                        self._max_retries,
-                        type(exc).__name__,
-                        exc,
-                        exc_info=True,
-                    )
+                status = getattr(exc, "status_code", None)
+                retryable = status is None or status in (408, 409, 429) or status >= 500
+                reason = f"HTTP {status}" if status else type(exc).__name__
+                if not retryable or attempt >= total_attempts:
+                    # 不把供应商返回的密钥片段、请求文本或原始响应写进日志。
                     raise EmbeddingServiceError(
-                        f"{description} 调用失败，已重试 {self._max_retries} 次："
-                        f"{type(exc).__name__}: {exc}"
-                    ) from exc
+                        f"{description} 调用失败，共尝试 {attempt} 次，原因 {reason}"
+                    ) from None
 
                 # 指数退避：1x、2x、4x…… 并受 max_backoff 限制
                 delay = min(
@@ -233,12 +229,11 @@ class CloudEmbeddingService:
                     self._max_backoff,
                 )
                 logger.error(
-                    "%s 第 %d/%d 次尝试失败：%s: %s；%.1f 秒后进行第 %d 次重试",
+                    "%s 第 %d/%d 次尝试失败，原因 %s，%.1f 秒后进行第 %d 次重试",
                     description,
                     attempt,
                     total_attempts,
-                    type(exc).__name__,
-                    exc,
+                    reason,
                     delay,
                     attempt + 1,
                 )

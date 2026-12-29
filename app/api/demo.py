@@ -91,7 +91,7 @@ _DEMO_HTML = """<!doctype html>
         <input id="dept" value="smoke_dept_a">
       </div>
       <div>
-        <label for="thread">thread_id（会话主键）</label>
+        <label for="thread">thread_id（当前账号与部门内的会话号）</label>
         <input id="thread">
       </div>
     </div>
@@ -259,14 +259,21 @@ _DEMO_HTML = """<!doctype html>
       let usageText = "";
       if (usage.kept_blocks != null) {
         usageText = "  上下文=" + usage.kept_blocks + "块/" +
-          usage.used_tokens + "tokens" +
-          (usage.truncated ? "(裁剪" + usage.dropped_blocks + "块)" : "");
+          (usage.context_tokens ?? 0) + "tokens/" +
+          (usage.char_count ?? 0) + "字符";
       }
+      const timing = data.timing || {};
       resultEl.appendChild(document.createTextNode(
         "  retry_count=" + data.retry_count +
         "  thread_id=" + data.thread_id +
         "  分片=" + stats.chunks + "  字符=" + stats.chars +
         (data.query_condensed ? "  已补全查询" : "") +
+        (data.timed_out ? "  已超时降级" : "") +
+        (timing.first_answer_ms != null ? "  首段=" + timing.first_answer_ms + "ms" : "") +
+        (timing.total_ms != null ? "  服务端总耗时=" + timing.total_ms + "ms" : "") +
+        (timing.interrupted_node ? "  中断节点=" + timing.interrupted_node : "") +
+        (data.citation_status ? "  引用=" + data.citation_status : "") +
+        (data.window_limit_exceeded ? "  会话字符已达上限" : "") +
         usageText
       ));
       stateEl.textContent = "完成，耗时 " + now() + "s";

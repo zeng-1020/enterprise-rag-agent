@@ -4,7 +4,7 @@
 专有名词、编号、精确关键词不敏感的问题。
 
 实现要点：
-- 使用 ``rank_bm25.BM25Okapi`` 打分，k1=1.5、b=0.75；
+- 使用 ``rank_bm25.BM25Plus`` 打分，k1=1.5、b=0.75、delta=0；
 - 中文按字符二元组（bigram）切分，英文/数字按连续词切分，
   不依赖额外的中文分词词典，避免引入 jieba 之类的重依赖；
 - 索引按 ``dept_id`` 懒加载，仅包含 ``is_active=True`` 的当前版本分块；
@@ -20,9 +20,11 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
+from heapq import nlargest
 from typing import Any
 
-from rank_bm25 import BM25Okapi
+from rank_bm25 import BM25Plus
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +54,7 @@ def tokenize(text: str) -> list[str]:
     if not text:
         return []
 
-    lowered = text[:MAX_TEXT_CHARS].lower()
+    lowered = unicodedata.normalize("NFKC", text[:MAX_TEXT_CHARS]).lower()
     tokens: list[str] = _ASCII_WORD_RE.findall(lowered)
 
     for run in _CJK_RUN_RE.findall(lowered):
@@ -87,21 +89,20 @@ class BM25Index:
                 pairs.append((chunk, tokens))
 
         self._chunks: list[dict[str, Any]] = [chunk for chunk, _ in pairs]
-        self._bm25: BM25Okapi | None = None
+        self._bm25: BM25Plus | None = None
 
         if pairs:
             try:
-                self._bm25 = BM25Okapi(
+                # BM25Plus 的 IDF 在小语料中仍为正；delta=0 让未命中词的分数为零。
+                self._bm25 = BM25Plus(
                     [tokens for _, tokens in pairs],
                     k1=BM25_K1,
                     b=BM25_B,
+                    delta=0,
                 )
-            except Exception:
-                # 索引构建失败不应阻断问答：降级为“无 BM25 结果”
-                logger.exception(
-                    "BM25 索引构建失败，本次混合检索将只使用向量结果"
-                )
-                self._chunks = []
+            except Exception as exc:
+                # 交给混合检索按分支降级，避免将故障产生的空索引长期缓存。
+                raise RuntimeError("BM25 索引构建失败") from exc
         else:
             logger.info("BM25 索引为空：该部门没有可分词的有效分块")
 
@@ -126,32 +127,22 @@ class BM25Index:
         if self._bm25 is None or not self._chunks:
             return []
 
-        tokens = tokenize(query)
+        tokens = list(dict.fromkeys(tokenize(query)))
         if not tokens:
             return []
 
-        try:
-            scores = self._bm25.get_scores(tokens)
-        except Exception:
-            logger.exception("BM25 打分失败，返回空结果")
-            return []
+        scores = self._bm25.get_scores(tokens)
 
-        ranked = sorted(
-            range(len(self._chunks)),
-            key=lambda index: float(scores[index]),
-            reverse=True,
+        ranked = nlargest(
+            top_k,
+            (index for index, score in enumerate(scores) if score > 0),
+            key=scores.__getitem__,
         )
 
         results: list[dict[str, Any]] = []
         for index in ranked:
-            if len(results) >= top_k:
-                break
-            score = float(scores[index])
-            # BM25 分数为 0 表示没有任何词项命中，后续只会更低
-            if score <= 0.0:
-                break
             payload = dict(self._chunks[index])
-            payload["score"] = round(score, 6)
+            payload["score"] = round(float(scores[index]), 6)
             results.append(payload)
 
         return results

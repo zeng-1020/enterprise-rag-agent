@@ -1,21 +1,15 @@
-"""上下文治理：Token 预算分配与整块裁剪。
+"""上下文治理：父块去重与用量统计。
 
 职责：
-- 在检索结果进入生成之前，按固定预算决定“这一轮能放哪些父块”；
-- 整块取舍，绝不从父块中间截断，避免句子被切断后语义漂移；
-- 提供可观测的用量信息，便于日志、SSE 事件和前端展示。
-
-预算顺序（从先到后）：
-1. 系统提示；
-2. 当前问题；
-3. 输出预留（取 ``LLM_MAX_TOKENS``，为模型回答留出空间）；
-4. 安全余量（吸收分词差异与消息模板开销）；
-5. 检索资料（剩余空间，按相关性逐块放入）。
+- 对检索命中的父块去重并保持相关性顺序；
+- 统计提示词、问题、上下文资料的 Token / 字符用量，供日志与 SSE ``context_usage`` 观测；
+- 上下文窗口不再按 Token 预算裁剪：检索到的父块全部进入评估与生成，
+  会话累计长度由 API 入口的 ``CONVERSATION_MAX_CHARS`` 控制。
 
 说明：
 - Token 计数优先使用 ``tiktoken``；在离线、缓存缺失等场景下自动降级为
-  字符启发式估算（中文按字、其他字符按 4 字符 1 token），保证功能可用；
-- 本模块是纯函数，不发起网络请求，便于单测与在任意调用链中复用。
+  字符启发式估算（中文按字、其他字符按 4 字符 1 token），仅影响观测数值；
+- tiktoken 首次加载编码器可能下载词典。无缓存的离线测试可直接使用字符估算。
 """
 
 from __future__ import annotations
@@ -26,18 +20,6 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
-
-# 裁剪提示：放在参考资料开头，让模型知道上下文是节选
-TRUNCATION_NOTICE_TEMPLATE = (
-    "（资料较多，已按相关性选取 {kept} 段，另有 {dropped} 段未放入上下文；"
-    "若信息不足请明确说明。）"
-)
-
-# 预算不足、一块资料都放不下时的统一拒答文案
-CONTEXT_BUDGET_REFUSAL = (
-    "根据现有资料无法回答：检索到的内容过长，超出本轮可用的上下文预算。"
-    "请把问题问得更具体一些，或缩小要查询的主题范围。"
-)
 
 # tiktoken 的编码器只在首次使用时加载，之后进程内复用
 _encoder: Any = None
@@ -81,41 +63,23 @@ def count_tokens(text: str) -> int:
 
 @dataclass(frozen=True)
 class ContextSelection:
-    """一次上下文预算分配的结果。"""
+    """一次上下文整理的结果（仅观测，不做预算裁剪）。"""
 
     contexts: tuple[str, ...]
     prompt_tokens: int
     question_tokens: int
-    output_reserve_tokens: int
-    safety_margin_tokens: int
-    budget_tokens: int
-    used_tokens: int
+    context_tokens: int
+    char_count: int
     kept_blocks: int
-    dropped_blocks: int
-    oversized_blocks: int
-    truncated: bool
-
-    @property
-    def usage_ratio(self) -> float:
-        """检索预算的使用比例，保留 4 位小数，便于日志展示。"""
-        if self.budget_tokens <= 0:
-            return 0.0
-        return round(self.used_tokens / self.budget_tokens, 4)
 
     def as_dict(self) -> dict[str, Any]:
         """转为可直接写入状态 / SSE 事件的字典。"""
         return {
             "prompt_tokens": self.prompt_tokens,
             "question_tokens": self.question_tokens,
-            "output_reserve_tokens": self.output_reserve_tokens,
-            "safety_margin_tokens": self.safety_margin_tokens,
-            "budget_tokens": self.budget_tokens,
-            "used_tokens": self.used_tokens,
-            "usage_ratio": self.usage_ratio,
+            "context_tokens": self.context_tokens,
+            "char_count": self.char_count,
             "kept_blocks": self.kept_blocks,
-            "dropped_blocks": self.dropped_blocks,
-            "oversized_blocks": self.oversized_blocks,
-            "truncated": self.truncated,
         }
 
 
@@ -124,108 +88,37 @@ def select_parent_contexts(
     *,
     system_prompt: str,
     question: str,
-    max_input_tokens: int,
-    output_reserve_tokens: int,
-    safety_margin_tokens: int = 64,
 ) -> ContextSelection:
-    """在输入 Token 预算内挑选父块。
+    """整理进入评估与生成的父块上下文。
 
-    策略：
-    1. 先扣除系统提示、当前问题、输出预留、安全余量和裁剪提示的开销；
-    2. 剩余空间按传入顺序（检索相关性从高到低）逐块尝试；
-    3. 放不下的块整块跳过，继续尝试后面的块——后面的块更短时仍可能放下；
-    4. 单个父块就超过全部检索预算的，单独计数，便于排查切块过大问题。
+    上下文窗口不再设 Token 上限：去重后按传入顺序（相关性从高到低）
+    全部保留，供相关性判断、答案生成和评测共用。
 
     Args:
-        parent_contexts: 去重后的父块文本，顺序应保持相关性从高到低。
-        system_prompt: 生成阶段使用的系统提示。
-        question: 用户当前问题。
-        max_input_tokens: 本轮输入预算上限。
-        output_reserve_tokens: 为模型输出预留的 Token 数。
-        safety_margin_tokens: 额外安全余量。
+        parent_contexts: 去重前的父块文本，顺序应保持相关性从高到低。
+        system_prompt: 本轮使用的系统提示。
+        question: 本轮用于评估/生成的问题文本。
 
     Returns:
-        :class:`ContextSelection`，其中 ``contexts`` 为最终进入提示的父块。
-
-    Raises:
-        ValueError: ``max_input_tokens`` 或 ``output_reserve_tokens`` 非法。
+        :class:`ContextSelection`，其中 ``contexts`` 为全部去重后的父块。
     """
-    if not isinstance(max_input_tokens, int) or max_input_tokens <= 0:
-        raise ValueError("max_input_tokens 必须是正整数")
-    if not isinstance(output_reserve_tokens, int) or output_reserve_tokens < 0:
-        raise ValueError("output_reserve_tokens 必须是非负整数")
-    if not isinstance(safety_margin_tokens, int) or safety_margin_tokens < 0:
-        raise ValueError("safety_margin_tokens 必须是非负整数")
-
     candidates = _dedupe(parent_contexts)
-    prompt_tokens = count_tokens(system_prompt)
-    question_tokens = count_tokens(question)
-    # 裁剪提示按最坏情况预留，避免放完资料后没有空间写提示
-    notice_tokens = count_tokens(
-        TRUNCATION_NOTICE_TEMPLATE.format(kept=99, dropped=99)
-    )
-    fixed_tokens = (
-        prompt_tokens
-        + question_tokens
-        + output_reserve_tokens
-        + safety_margin_tokens
-        + notice_tokens
-    )
-    budget_tokens = max(0, max_input_tokens - fixed_tokens)
-    remaining = budget_tokens
-
-    kept: list[str] = []
-    dropped_blocks = 0
-    oversized_blocks = 0
-
-    for text in candidates:
-        block_tokens = count_tokens(text)
-        if block_tokens <= 0:
-            continue
-
-        if block_tokens > remaining:
-            dropped_blocks += 1
-            if block_tokens > budget_tokens:
-                oversized_blocks += 1
-            logger.debug(
-                "上下文预算不足，整块跳过：需要 %d，剩余 %d", block_tokens, remaining
-            )
-            continue
-
-        kept.append(text)
-        remaining -= block_tokens
-
-    used_tokens = budget_tokens - remaining
+    context_text = "\n\n".join(candidates)
     selection = ContextSelection(
-        contexts=tuple(kept),
-        prompt_tokens=prompt_tokens,
-        question_tokens=question_tokens,
-        output_reserve_tokens=output_reserve_tokens,
-        safety_margin_tokens=safety_margin_tokens,
-        budget_tokens=budget_tokens,
-        used_tokens=used_tokens,
-        kept_blocks=len(kept),
-        dropped_blocks=dropped_blocks,
-        oversized_blocks=oversized_blocks,
-        truncated=dropped_blocks > 0,
+        contexts=tuple(candidates),
+        prompt_tokens=count_tokens(system_prompt),
+        question_tokens=count_tokens(question),
+        context_tokens=count_tokens(context_text),
+        char_count=len(context_text),
+        kept_blocks=len(candidates),
     )
-
     logger.info(
-        "上下文预算分配完成：预算=%d, 使用=%d, 保留=%d 块, 裁剪=%d 块, 超预算块=%d",
-        budget_tokens,
-        used_tokens,
-        len(kept),
-        dropped_blocks,
-        oversized_blocks,
+        "上下文整理完成：保留=%d 块, 资料 Token=%d, 字符数=%d（Token 不做上限裁剪）",
+        selection.kept_blocks,
+        selection.context_tokens,
+        selection.char_count,
     )
     return selection
-
-
-def build_truncation_notice(kept_blocks: int, dropped_blocks: int) -> str:
-    """生成放在参考资料前的裁剪提示。"""
-    return TRUNCATION_NOTICE_TEMPLATE.format(
-        kept=kept_blocks, dropped=dropped_blocks
-    )
 
 
 # =====================================================================
@@ -259,10 +152,11 @@ def _estimate_tokens(text: str) -> int:
     cjk = 0
     other = 0
     for char in text:
+        code = ord(char)
         if (
-            "一" <= char <= "鿿"  # 常用汉字
-            or "㐀" <= char <= "䶿"  # 扩展 A
-            or "豈" <= char <= "﫿"  # 兼容汉字
+            0x4E00 <= code <= 0x9FFF  # 常用汉字
+            or 0x3400 <= code <= 0x4DBF  # 扩展 A
+            or 0xF900 <= code <= 0xFAFF  # 兼容汉字
         ):
             cjk += 1
         else:

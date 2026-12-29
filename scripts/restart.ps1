@@ -362,8 +362,8 @@ try {
     Write-Host "全部服务已重启，代码改动已生效。" -ForegroundColor Green
     Write-Output "  控制台   : http://127.0.0.1:$Port/"
     Write-Output "  健康检查 : http://127.0.0.1:$Port/health"
-    Write-Output "  API 文档 : http://127.0.0.1:$Port/docs"
-    Write-Output "  SSE 调试 : http://127.0.0.1:$Port/demo"
+    Write-Output "  API 文档（仅开发和测试） http://127.0.0.1:$Port/docs"
+    Write-Output "  SSE 调试（仅开发和测试） http://127.0.0.1:$Port/demo"
     Write-Output "  运行日志 : tools\uvicorn.out.log / tools\uvicorn.err.log"
     Write-Output "  进程号   : tools\uvicorn.pid"
 } catch {

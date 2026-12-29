@@ -37,15 +37,15 @@ OCR：
 
 说明：
 - ``doc_hash`` 使用原始文件字节的 SHA-256，调整切块参数不会误判为“内容已修改”；
-- 同一 ``doc_id`` 重复上传且内容一致时返回 ``unchanged``，不会重复写入；
-- 内容变化时会先停用旧版本中真正发生变化的分块，再写入新版本；
-- 并发上传同一 ``doc_id`` 目前未做进程内串行化，生产环境建议由上层按文档加锁。
+- 同一部门和文档的入库哈希与分块数一致时返回 ``unchanged``；
+- 检索器按文档串行写入并暂存新分块，切换失败时尝试恢复旧版本。
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import time
 import uuid
@@ -58,7 +58,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException
 
 from app.api.auth import CurrentUser, require_admin
 from app.config import settings
-from app.core.chunking import process_document
+from app.core.chunking import PageSpan, process_document
 from app.core.embedding import EmbeddingConfigurationError, EmbeddingServiceError
 from app.core.ocr import OcrConfig, OcrReport, extract_markdown
 from app.core.pdf_parser import PDFParseError
@@ -105,8 +105,7 @@ class UploadResponse(BaseModel):
     doc_hash: str = Field(description="原始文件字节的 SHA-256")
     ingest_hash: str = Field(
         description=(
-            "入库版本哈希：无扫描页时等于 doc_hash；"
-            "含扫描页时额外包含 OCR 处理结果，确保安装/升级 OCR 后能重新入库"
+            "入库版本哈希，涵盖文件、解析结果、页码、切块参数和向量模型"
         )
     )
     size_bytes: int = Field(description="文件大小（字节）")
@@ -432,7 +431,7 @@ async def upload_document(
     try:
         size_bytes, doc_hash = await _save_upload(file, temp_path)
         markdown, ocr_report = await _parse_pdf(temp_path, filename)
-        docs = await _chunk_markdown(markdown, normalized_dept)
+        docs = await _chunk_markdown(markdown, normalized_dept, ocr_report.page_spans)
         ingest_hash = _compute_ingest_hash(doc_hash, markdown, ocr_report)
         result = await _ingest(docs, stable_doc_id, ingest_hash, filename)
 
@@ -563,10 +562,14 @@ async def _parse_pdf(path: Path, filename: str) -> tuple[str, OcrReport]:
         raise HTTPException(status_code=400, detail="PDF 解析失败") from exc
 
 
-async def _chunk_markdown(markdown: str, dept_id: str) -> list[dict]:
+async def _chunk_markdown(
+    markdown: str, dept_id: str, page_spans: list[PageSpan],
+) -> list[dict]:
     """在线程池中执行 Parent-Child 切块。"""
     try:
-        docs = await asyncio.to_thread(process_document, markdown, dept_id)
+        docs = await asyncio.to_thread(
+            process_document, markdown, dept_id, page_spans=page_spans
+        )
     except Exception as exc:  # noqa: BLE001
         logger.exception("文档切块失败：dept_id=%s", dept_id)
         raise HTTPException(status_code=400, detail=f"文档切分失败：{exc}") from exc
@@ -619,18 +622,15 @@ def _compute_ingest_hash(
     markdown: str,
     ocr_report: OcrReport,
 ) -> str:
-    """计算用于版本判断的入库哈希。
-
-    纯文字 PDF 保持原有 ``doc_hash``，避免升级后全量重复入库；
-    含扫描页时把 OCR 后的 Markdown 也纳入哈希，这样：
-    - OCR 从关闭变为启用后，处理结果变化会触发重新入库；
-    - OCR 引擎升级导致识别文本变化时，同样会更新版本；
-    - 相同文件 + 相同处理结果仍返回 ``unchanged``。
-    """
-    if not ocr_report.pages_ocr:
-        return doc_hash
-    fingerprint = f"{doc_hash}\x1f{markdown}"
-    return hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
+    """同一文件的解析、页码、切分或向量模型变更时，显式重传可更新索引。"""
+    fingerprint = json.dumps(
+        ["pdf-v2", doc_hash, ocr_report.page_spans, settings.chunk_size,
+         settings.chunk_overlap, settings.embedding_model, settings.embedding_dim],
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(fingerprint.encode("utf-8"))
+    digest.update(markdown.encode("utf-8"))
+    return digest.hexdigest()
 
 
 def _ingest_sync(

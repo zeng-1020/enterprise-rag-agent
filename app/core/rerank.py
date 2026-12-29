@@ -16,8 +16,10 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from functools import lru_cache
+from math import isfinite
 from typing import Any
 
 import httpx
@@ -54,6 +56,8 @@ class RerankClient:
         self._base_url = base_url.strip()
         self._model = model
         self._timeout = timeout
+        self._http: httpx.Client | None = None
+        self._http_lock = threading.Lock()
 
         base = self._base_url.rstrip("/")
         self._url = base if base.endswith("/rerank") else f"{base}/rerank"
@@ -62,6 +66,20 @@ class RerankClient:
     def enabled(self) -> bool:
         """是否具备调用条件（密钥与地址均非空）。"""
         return bool(self._api_key and self._base_url)
+
+    def _transport(self) -> httpx.Client:
+        """按需创建线程共享的连接池，实际请求不持锁。"""
+        with self._http_lock:
+            if self._http is None:
+                self._http = httpx.Client()
+            return self._http
+
+    def close(self) -> None:
+        """应用关闭时释放连接，再次启动可按需重建。"""
+        with self._http_lock:
+            if self._http is not None:
+                self._http.close()
+                self._http = None
 
     def rerank(
         self,
@@ -92,7 +110,7 @@ class RerankClient:
 
         started = time.perf_counter()
         try:
-            response = httpx.post(
+            response = self._transport().post(
                 self._url,
                 json=payload,
                 headers={
@@ -105,19 +123,15 @@ class RerankClient:
             body = response.json()
         except Exception as exc:  # noqa: BLE001 - 任何异常都降级为不精排
             logger.warning(
-                "Rerank 调用失败，回退到 RRF 排序：url=%s, model=%s, error=%s",
-                self._url,
+                "Rerank 调用失败，回退到 RRF 排序：model=%s, error=%s",
                 self._model,
-                exc,
+                type(exc).__name__,
             )
             return None
 
         results = body.get("results") if isinstance(body, dict) else None
         if not isinstance(results, list):
-            logger.warning(
-                "Rerank 响应缺少 results 字段，回退到 RRF 排序：%s",
-                str(body)[:200],
-            )
+            logger.warning("Rerank 响应缺少 results 字段，回退到 RRF 排序")
             return None
 
         ranked: list[tuple[int, float]] = []
@@ -137,6 +151,8 @@ class RerankClient:
             try:
                 value = float(score)
             except (TypeError, ValueError):
+                continue
+            if not isfinite(value):
                 continue
             seen.add(index)
             ranked.append((index, value))
@@ -172,8 +188,7 @@ def get_rerank_client() -> RerankClient:
         logger.info("未配置 RERANK_API_KEY，Rerank 精排已禁用（使用 RRF 排序）")
     else:
         logger.info(
-            "Rerank 精排已启用：url=%s, model=%s",
-            client._url,  # noqa: SLF001 - 仅用于启动日志
+            "Rerank 精排已启用：model=%s",
             settings.rerank_model,
         )
     return client

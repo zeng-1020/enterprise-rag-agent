@@ -222,7 +222,8 @@ def _open_db() -> Iterator[sqlite3.Connection]:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    # 创建时间参与账号身份识别，同一秒内删号重建也应产生不同的身份。
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def _upsert_builtin(

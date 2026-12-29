@@ -63,18 +63,10 @@ class Settings(BaseSettings):
         default="INFO",
         description="日志级别：DEBUG / INFO / WARNING / ERROR",
     )
-    api_prefix: str = Field(
-        default="/api/v1",
-        description="所有业务接口的统一路由前缀，便于后续版本升级和网关转发",
-    )
 
     # ------------------------------------------------------------------
     # 二、多租户相关配置
     # ------------------------------------------------------------------
-    tenant_header: str = Field(
-        default="X-Tenant-ID",
-        description="HTTP 请求头中用于标识租户的字段名，租户上下文由中间件解析",
-    )
     qdrant_collection_prefix: str = Field(
         default="rag",
         description=(
@@ -124,6 +116,10 @@ class Settings(BaseSettings):
         default="gpt-4o-mini",
         description="对话模型名称，需与所接入服务商提供的模型标识完全一致",
     )
+    deepseek_thinking: Literal["auto", "enabled", "disabled"] = Field(
+        default="auto",
+        description="仅适用于 DeepSeek 官方接口。auto 使用供应商默认模式",
+    )
     llm_temperature: float = Field(
         default=0.1,
         description="采样温度：RAG 问答建议使用 0~0.3，降低随机性、提高事实一致性",
@@ -166,67 +162,89 @@ class Settings(BaseSettings):
     )
     embedding_timeout: float = Field(
         default=60.0,
-        description="Embedding 请求超时时间（秒）",
+        gt=0,
+        description="Embedding 请求超时上限（秒）",
+    )
+    embedding_query_timeout: float = Field(
+        default=8.0,
+        gt=0,
+        description="查询向量化的单次请求超时（秒），最多使用 EMBEDDING_TIMEOUT",
     )
 
     # ------------------------------------------------------------------
     # 六、RAG 链路参数
     # ------------------------------------------------------------------
     chunk_size: int = Field(
-        default=800,
+        default=200,
+        ge=1,
         description="文档切分后的单块最大字符数；过大会稀释语义，过小会丢失上下文",
     )
     chunk_overlap: int = Field(
-        default=120,
+        default=50,
+        ge=0,
         description="相邻文本块的重叠字符数，用于避免关键信息被切断在块边界",
     )
     vector_top_k: int = Field(
         default=10,
-        description="向量检索阶段召回的候选文档数量",
+        ge=1, le=100,
+        description="向量检索阶段召回的候选子块数量",
     )
     bm25_top_k: int = Field(
         default=10,
-        description="BM25 关键词检索阶段召回的候选文档数量",
+        ge=1, le=100,
+        description="BM25 关键词检索阶段召回的候选子块数量",
     )
     final_top_k: int = Field(
         default=5,
-        description="融合、重排后最终送入 LLM 上下文窗口的文档数量",
+        ge=1,
+        description="融合和重排后可进入 LLM 上下文窗口的不同父块数量上限",
     )
     rrf_k: int = Field(
         default=60,
+        ge=1,
         description="RRF（倒数排名融合）算法中的平滑常数 k，值越大各排名差距越平缓",
     )
 
     # ------------------------------------------------------------------
-    # 七、上下文治理配置
+    # 七、上下文治理与对话窗口配置
     # ------------------------------------------------------------------
-    context_max_input_tokens: int = Field(
-        default=10000,
-        ge=512,
+    chat_turn_timeout_seconds: float = Field(
+        default=60.0,
+        ge=1.0,
+        le=600.0,
         description=(
-            "单轮请求允许占用的输入 Token 上限。"
-            "预算按“系统提示 + 当前问题 + 输出预留 + 安全余量 + 检索资料”分配，"
-            "超出部分按整块裁剪回收，绝不从父块中间截断"
+            "单轮对话超时时间（秒）。整轮执行（含补全、检索、评估、改写、生成）"
+            "超过该时长后中止并返回分层降级回答"
         ),
     )
-    context_safety_margin_tokens: int = Field(
-        default=64,
-        ge=0,
-        description="预算计算时预留的安全余量，吸收分词差异与消息模板的额外开销",
+    evaluate_timeout_seconds: float = Field(
+        default=12.0,
+        gt=0,
+        le=600.0,
+        description="单次相关性判断的超时上限（秒），同时受整轮剩余时间约束",
     )
     context_history_max_turns: int = Field(
-        default=3,
+        default=6,
         ge=1,
         le=20,
         description=(
-            "查询补全时最多参考的最近对话轮数（一问一答算一轮）。"
-            "历史只用于把追问补全成可独立检索的查询，不直接拼进生成上下文"
+            "保留原文的最近对话轮数（一问一答算一轮）。"
+            "更早的轮次会滚动压缩为摘要，摘要与最近若干轮原文一起用于检索补全和答案生成"
         ),
     )
-    context_history_max_chars: int = Field(
-        default=2500,
+    context_history_summary_max_chars: int = Field(
+        default=500,
         ge=100,
-        description="查询补全时历史文本的字符上限，超出后从最早的消息开始截掉",
+        le=4000,
+        description="历史对话滚动摘要的最大字符数，超出后截断",
+    )
+    conversation_max_chars: int = Field(
+        default=6000,
+        ge=100,
+        description=(
+            "同一会话（thread_id）内所有用户提问与助手回答的原始字符累计上限。"
+            "本轮提交后超过该上限时拒绝执行，并提醒用户新开一轮对话"
+        ),
     )
 
     # ------------------------------------------------------------------
@@ -266,9 +284,18 @@ class Settings(BaseSettings):
         description=(
             "Dify 外部知识库接口（/api/dify/retrieval）的访问密钥；"
             "配置后 Dify 必须发送 Authorization: Bearer <key>。"
-            "留空表示不校验，仅限本地联调"
+            "留空时拒绝 Dify 请求"
         ),
     )
+    dify_allowed_depts: list[str] = Field(
+        default_factory=list,
+        description="允许 Dify 调用的部门列表。生产环境必须显式授权，空列表拒绝所有部门",
+    )
+
+    @field_validator("dify_allowed_depts")
+    @classmethod
+    def _normalize_dify_depts(cls, values: list[str]) -> list[str]:
+        return [normalize_dept_id(value) for value in values]
 
     # ------------------------------------------------------------------
     # 十、OCR 配置（扫描件识别；P0 页级诊断始终执行，OCR 按模式开关）
@@ -451,12 +478,6 @@ class Settings(BaseSettings):
             raise ValueError(
                 "FINAL_TOP_K 不能大于 VECTOR_TOP_K 与 BM25_TOP_K 之和"
             )
-        # 输出预留直接取 LLM_MAX_TOKENS，输入预算必须比它大，否则没有空间放资料
-        if self.context_max_input_tokens <= self.llm_max_tokens:
-            raise ValueError(
-                "CONTEXT_MAX_INPUT_TOKENS 必须大于 LLM_MAX_TOKENS，"
-                "否则扣除输出预留后没有空间容纳提示词和检索资料"
-            )
         return self
 
     @model_validator(mode="after")
@@ -480,6 +501,8 @@ class Settings(BaseSettings):
             raise ValueError("AUTH_HR_DEPT_ID 不能为空")
 
         if self.app_env == "prod":
+            if self.debug:
+                raise ValueError("生产环境必须关闭 DEBUG")
             if secret == _DEFAULT_JWT_SECRET:
                 raise ValueError(
                     "生产环境必须设置 JWT_SECRET_KEY，禁止使用开发默认值"
